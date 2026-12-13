@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拾音 · 本地翻唱工作室</title>
+<link rel="icon" href="/static/logo.svg">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/voices.css">
+<link rel="stylesheet" href="/static/guide.css">
+<link rel="stylesheet" href="/static/soul.css">
+<link rel="stylesheet" href="/static/refine.css">
+<script defer src="/static/app.js"></script>
+<script defer src="/static/beauty.js"></script>
+<script defer src="/static/guide.js"></script>
+<script defer src="/static/soul.js"></script>
+<script defer src="/static/refine.js"></script>
+<script defer src="/static/voices.js"></script>
+</head>
+<body>
+<header><div class="wrap mast">
+  <a class="brand" href="#studio"><img src="/static/logo.svg" alt="">拾音</a>
+  <nav><a href="#studio"><i data-icon="wave"></i>翻唱工作台</a><a href="#voices"><i data-icon="mic"></i>我的声音</a><a href="#library"><i data-icon="album"></i>作品库</a></nav>
+  <div class="end"><span class="device"><b></b><span id="device">本机运行</span></span><button class="icon" id="help" aria-label="使用帮助" title="使用帮助"><i data-icon="help"></i></button></div>
+</div></header>
+<main class="wrap">
+<section id="studio" class="page">
+  <div class="pagehead"><h1>翻唱工作台</h1><button class="link" id="trackImport"><i data-icon="tracks"></i>导入人声和伴奏</button></div>
+  <input type="file" id="songFile" hidden accept="audio/*,.m4a,.flac,.aac,.wma,.webm,.ape,.wav,.mp3">
+  <div class="hero" id="drop">
+    <div id="empty">
+      <h2>拖入一首歌，开始翻唱</h2>
+      <p>支持 MP3、WAV、FLAC、M4A 等格式</p>
+      <div class="actions"><button class="white" id="pick"><i data-icon="upload"></i>选择歌曲</button><button class="ghost" id="example"><i data-icon="playCircle"></i>试用示例曲</button></div>
+    </div>
+    <div id="loaded" hidden>
+      <div class="row"><h2 id="title"></h2><button class="bare" id="change"><i data-icon="swap"></i>换歌</button></div>
+      <div id="trackTabs"></div>
+      <div class="player"><button id="play" class="icon" aria-label="播放"><i data-icon="play"></i></button><span id="now">0:00</span><input type="range" id="seek" aria-label="播放进度" min="0" max="1000" value="0"><span id="length">0:00</span><a class="icon" id="save" title="下载当前音轨" aria-label="下载当前音轨"><i data-icon="download"></i></a></div>
+      <div class="minor"><span id="trackInfo"></span><select id="version" aria-label="切换混音版本" hidden></select></div>
+      <div id="refineStats" hidden></div>
+      <audio id="audio" preload="metadata"></audio>
+    </div>
+  </div>
+  <div class="cols">
+    <article class="panel tonepanel">
+      <div class="row"><h3><i data-icon="mic"></i>演唱音色</h3><a class="link" href="#voices"><i data-icon="plus"></i><span id="voiceLink">训练我的声音</span></a></div>
+      <div class="row engineRow"><span>演唱方式</span><div class="segments" id="engine" role="group" aria-label="演唱方式"><button class="sel" data-val="rvc" aria-pressed="true">经典翻唱</button><button data-val="soulx" aria-pressed="false">SoulX 演绎</button></div></div>
+      <div class="voiceChoice"><span class="avatar"><i data-icon="wave"></i></span><div><select id="voice" aria-label="演唱音色"></select><small id="voiceDesc"></small></div><i data-icon="down"></i></div>
+      <div class="setting" id="blendSetting"><div class="row"><label for="blend">音色融合度</label><output for="blend"></output></div><input type="range" id="blend" min="0" max="85" step="5" value="45"></div>
+      <div id="soulSettings" hidden>
+        <div class="row referenceRow"><label for="reference">参考录音</label><select class="text" id="reference" aria-describedby="referenceTip"></select></div>
+        <small id="referenceTip"></small>
+        <div class="row"><span>唱法</span><div class="segments" id="performance" role="group" aria-label="唱法"><button data-val="original">原唱法</button><button data-val="steady">稳音</button><button class="sel" data-val="expressive">抒情</button></div></div>
+        <div class="slider" id="performanceLevel"><label for="performance_amount">演绎强度</label><input type="range" id="performance_amount" min="0" max="100" value="65"><output for="performance_amount"></output></div>
+        <div class="row performanceHelp"><small id="performanceTip"></small><button id="soulPreview" class="link submit" hidden><i data-icon="playCircle"></i>试听小样</button></div>
+        <small id="soulNotice" role="status" hidden></small>
+      </div>
+      <div class="row octave"><span>人声音高</span><div class="segments" id="octave"><button data-val="-1">低八度</button><button class="sel" data-val="0">原调</button><button data-val="1">高八度</button></div></div>
+      <div id="refineBox">
+        <div class="row"><strong>录音室精修</strong><button id="refineCompare" class="link" hidden><i data-icon="playCircle"></i>精修前后</button></div>
+        <div class="segments" id="refine" role="group" aria-label="录音室精修">
+          <button class="sel" data-val="off">关闭</button><button data-val="natural">自然演唱</button><button data-val="studio">唱片级精修</button><button data-val="strong">极致精修</button>
+        </div>
+        <div class="row"><small id="refineTip"></small><button class="link" id="refineToggle" aria-controls="refineAdvanced" aria-expanded="false" hidden>高级调节<i data-icon="down"></i></button></div>
+        <small id="refineScope" hidden></small>
+        <div id="refineAdvanced" hidden>
+          <div class="slider"><label for="refine_tune">智能修音</label><input type="range" id="refine_tune" min="0" max="100" value="35"><output for="refine_tune"></output></div>
+          <div class="slider"><label for="refine_stability">长音稳定</label><input type="range" id="refine_stability" min="0" max="100" value="40"><output for="refine_stability"></output></div>
+          <div class="slider"><label for="refine_vibrato">自然颤音保护</label><input type="range" id="refine_vibrato" min="0" max="100" value="90"><output for="refine_vibrato"></output></div>
+          <div class="slider"><label for="refine_level">演唱力度平衡</label><input type="range" id="refine_level" min="0" max="100" value="45"><output for="refine_level"></output></div>
+          <div class="slider"><label for="refine_breath">呼吸声弱化</label><input type="range" id="refine_breath" min="0" max="100" value="30"><output for="refine_breath"></output></div>
+          <div class="row"><label><input type="checkbox" id="refine_repair" checked>异常音符修复</label><button class="link" id="refineReset">恢复此档</button></div>
+          <small>想保留更多起伏，可提高颤音保护，调低修音和长音稳定。</small>
+        </div>
+      </div>
+    </article>
+    <article class="panel mixpanel">
+      <div class="row"><h3><i data-icon="mix"></i>混音设置</h3><button class="muted link" id="reset"><i data-icon="reset"></i>恢复默认</button></div>
+      <div class="beautyBox">
+        <div class="row"><strong>人声美化</strong><div class="segments" id="beauty" role="group" aria-label="人声美化"><button data-val="off">关闭</button><button class="sel" data-val="natural">自然</button><button data-val="warm">温暖</button><button data-val="bright">明亮</button></div></div>
+        <div class="slider" id="beautyLevel"><label for="beauty_amount">美化强度</label><input type="range" id="beauty_amount" min="0" max="100" value="45"><output for="beauty_amount"></output></div>
+        <div class="row"><small id="beautyTip"></small><button class="link" id="auditionBtn" hidden><i data-icon="playCircle"></i>对比试听</button></div>
+      </div>
+      <div class="slider"><label for="vocal_db">人声音量</label><input type="range" id="vocal_db" min="-24" max="12" value="0"><output for="vocal_db"></output></div>
+      <div class="slider"><label for="music_db">伴奏音量</label><input type="range" id="music_db" min="-24" max="12" value="0"><output for="music_db"></output></div>
+      <div class="slider"><label for="reverb">空间混响</label><input type="range" id="reverb" min="0" max="100" value="12"><output for="reverb"></output></div>
+      <div class="slider" id="timing" hidden><label for="delay_ms" title="正值让人声晚一点进入">人声延迟</label><input type="range" id="delay_ms" min="-1000" max="1000" step="10" value="0"><output for="delay_ms"></output></div>
+      <div class="row formats"><span>导出格式</span><div class="segments" id="format"><button class="sel" data-val="wav">WAV 无损</button><button data-val="mp3">MP3</button></div></div>
+    </article>
+  </div>
+  <div class="footrow"><div class="safe"><i data-icon="shield"></i><span id="hint">音频与模型仅保存在本机</span></div>
+    <div class="buttons"><button id="split" class="secondary submit"><i data-icon="split"></i>仅分离人声</button><button id="remix" class="secondary submit" hidden><i data-icon="mix"></i>重新混音</button><button id="cover" class="primary submit"><i data-icon="spark"></i>生成翻唱</button></div>
+  </div>
+</section>
+<section id="voices" class="page" hidden>
+  <div class="pagehead"><h1>我的声音</h1><button class="link" id="guide"><i data-icon="help"></i>怎样录得更好</button></div>
+  <div class="bankHead" id="bankHead" hidden>
+    <label for="bankSelect"><i data-icon="album"></i>个人声音库</label>
+    <select id="bankSelect" class="text" aria-label="选择声音库"></select>
+    <button class="secondary" id="newBank"><i data-icon="plus"></i>新建</button>
+    <button class="icon" id="archiveBank" title="归档整个声音库" aria-label="归档整个声音库"><i data-icon="archive"></i></button>
+  </div>
+  <article class="panel" id="coach">
+    <div class="row coachHead">
+      <h3><i data-icon="album"></i>录音向导</h3>
+      <span id="guideTotal"></span>
+      <button id="guideToggle" class="link" aria-controls="guideBody" aria-expanded="true">收起向导</button>
+    </div>
+    <div id="guideBody">
+      <div id="guideSteps" role="group" aria-label="录音步骤"></div>
+      <div id="cuePane">
+        <div class="cueHeading">
+          <select class="text" aria-label="选择样稿或歌曲" id="guideText"></select>
+          <div class="cueControls">
+            <button id="largeCue" aria-pressed="false" title="放大或还原提词文字">大字</button>
+            <button id="cueAuto" aria-pressed="false">自动滚动</button>
+            <select aria-label="自动滚动速度" id="cueSpeed"><option value="0.65">慢速</option><option value="1" selected>中速</option><option value="1.5">快速</option></select>
+          </div>
+        </div>
+        <div class="promptGrid">
+          <div class="promptPaper">
+            <div id="cueWords" tabindex="0" role="region" aria-label="提词器"></div>
+            <textarea id="cueOwn" aria-label="自备歌词" maxlength="12000" placeholder="把你熟悉的歌词粘贴在这里。内容仅用于本页提词，刷新后清空。" hidden></textarea>
+          </div>
+          <aside class="coachNotes">
+            <strong id="stepAdvice"></strong>
+            <p id="tuneAdvice"></p>
+            <p id="liveAdvice"></p>
+            <button class="link" id="stepNext"></button>
+          </aside>
+        </div>
+        <div id="guidedMic"></div>
+        <div class="row cueFoot">
+          <small id="guidePending"></small>
+          <button class="link" id="goSave">试听与保存 ↓</button>
+        </div>
+      </div>
+      <div id="reviewPane" hidden>
+        <div class="reviewText">
+          <strong id="reviewStatus"></strong>
+          <p id="reviewAdvice"></p>
+          <button class="link" id="reviewListen">去录音库试听 ↓</button>
+        </div>
+        <div id="listenChecks">
+          <label><input type="checkbox">听过开头和最响的一句，声音清楚，没有破音</label>
+          <label><input type="checkbox">只听到自己，听不到伴奏、别人说话或明显回声</label>
+          <label><input type="checkbox">唱了不同歌词，有高低起伏，声音自然放松</label>
+          <button class="primary" id="goTrain">查看训练设置 ↓</button>
+        </div>
+      </div>
+    </div>
+  </article>
+  <div class="training" id="trainPanel">
+    <article class="panel">
+      <div class="row bankShortcuts"><h3><i data-icon="mic"></i><span id="voiceHeading">新建个人声音库</span></h3><button class="link" id="useSoulBank" hidden>用录音演绎 <i data-icon="playCircle"></i></button><button class="link" id="useBank" hidden>用此音色翻唱 <i data-icon="playCircle"></i></button></div>
+      <div id="naming"><label class="field" for="name">给声音库起个名字</label><input class="text" id="name" maxlength="36" placeholder="例如 我的清唱"></div>
+      <div class="row field batchHeading"><span>本次添加</span><small id="count"></small><button id="backToCue" class="link" hidden>回到提词器 ↑</button></div>
+      <div id="freeMic"><div class="samples" id="sampleDrop">
+        <div class="buttons"><button class="secondary" id="add"><i data-icon="upload"></i>选择录音</button><button class="secondary" id="record"><i data-icon="mic"></i>开始录音</button></div>
+        <input type="file" id="samples" accept="audio/*,.m4a,.flac,.wav,.webm,.mp3,.aac,.wma" multiple hidden>
+        <p id="sampleHelp">可拖入多段录音，推荐 10–20 分钟无伴奏独唱</p>
+        <div id="meter" hidden><b></b></div>
+      </div></div>
+      <div id="files"></div>
+      <p class="note" id="recordHelp" hidden>尚未入库的麦克风录音在关闭页面后会丢失。可单独下载，或点下方「保存并分析」。</p>
+      <div class="trainingOptions">
+        <div id="methodWrap" hidden><label class="field" for="method">训练方式</label>
+          <select id="method" class="text"><option value="resume">从当前版本继续</option><option value="fresh">从基础模型重新训练</option></select></div>
+        <div><label class="field" for="epochs">本次训练轮数</label>
+          <select id="epochs" class="text"><option value="15">快速 · 15 轮</option><option value="60" selected>标准 · 60 轮</option><option value="120">深入 · 120 轮</option></select></div>
+      </div>
+      <p class="note" id="trainingTip"></p>
+      <div class="bankActions"><button id="ingest" class="secondary submit"><i data-icon="album"></i>保存并分析</button>
+      <button id="train" class="primary submit"><i data-icon="wave"></i><span id="trainLabel">保存并训练</span></button></div>
+      <p class="bankFoot">两种方式都会将通过筛选的录音保存到本机。每版模型约占 1.4 GB。</p>
+    </article>
+    <article class="panel bankStats">
+      <div class="row"><h3><i data-icon="wave"></i>录音分析</h3><span class="tiny" id="bankState"></span></div>
+      <div id="stats"></div>
+      <div class="row"><strong id="bandTitle">音域分布</strong><small id="range"></small></div>
+      <div id="bands"></div>
+      <div id="tips"></div>
+    </article>
+  </div>
+  <article class="panel archivePanel">
+    <div class="row historyHeading">
+      <div class="segments"><button class="sel" id="showAudio">录音库</button><button id="showVersions">版本与对比</button></div>
+      <button class="link" id="compareExample"><i data-icon="playCircle"></i>试听对比示例</button>
+    </div>
+    <div id="bankAudio"></div>
+    <div id="bankVersions" hidden></div>
+  </article>
+  <details class="panel standalone"><summary>内置和旧版音色</summary><div id="voiceList"></div><p class="note">这些音色可直接用于翻唱。旧文件没有完整训练状态，如需续训，请用原录音新建声音库。</p></details>
+  <p class="note">请仅使用本人或已获授权的声音和音乐。录音、训练状态和试听都留在本机。</p>
+</section>
+<section id="library" class="page" hidden>
+  <div class="pagehead"><h1>作品库</h1><button class="link" id="fresh"><i data-icon="plus"></i>新建翻唱</button></div>
+  <article class="panel"><div class="row"><h3><i data-icon="album"></i>本机作品</h3><input id="search" placeholder="搜索歌名" class="text" type="search" aria-label="搜索歌名"></div><div id="projects"></div></article>
+</section>
+<section id="progress" role="status" hidden><div class="row"><strong id="message"></strong><button class="link" id="cancel">取消任务</button></div><div class="bar"><b></b></div></section>
+</main>
+<dialog id="tracks"><div class="row"><h3>导入已有分轨</h3><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div><p>直接混合两条音轨，或用自己的音色替换人声。成品与伴奏时长一致。</p><label for="dry">清唱或人声文件</label><input type="file" id="dry" accept="audio/*,.m4a,.webm,.wav,.mp3"><label for="backing">伴奏文件</label><input type="file" id="backing" accept="audio/*,.m4a,.webm,.wav,.mp3"><button id="useTracks" class="primary submit">载入工作台</button></dialog>
+<dialog id="soulDialog" aria-labelledby="soulTitle">
+  <div class="row"><h3 id="soulTitle"><i data-icon="spark"></i>SoulX 演绎小样</h3><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div>
+  <p id="soulClipInfo"></p>
+  <div class="segments" id="soulListen" role="group" aria-label="切换演绎小样"><button id="soulMix">混音效果</button><button id="soulDry">只听新歌声</button></div>
+  <audio id="soulClip" controls preload="metadata" aria-label="试听演绎小样"></audio>
+  <small id="soulClipTip">切换音轨会保留进度。小样不存入作品库，满意后可回工作台生成整首。</small>
+</dialog>
+<dialog id="beautyDialog" aria-labelledby="beautyTitle">
+  <div class="row"><h3 id="beautyTitle"><i data-icon="spark"></i><span id="auditionTitle">人声美化试听</span></h3><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div>
+  <p id="auditionStatus" role="status"></p>
+  <div id="auditionPlayer" hidden>
+    <div class="segments" role="group" aria-label="切换试听效果"><button id="hearDry">美化前</button><button id="hearWet">美化后</button></div>
+    <audio controls preload="auto" aria-label="美化前" id="dryClip" hidden></audio>
+    <audio controls preload="auto" aria-label="美化后" id="wetClip"></audio>
+    <small>播放中可以切换，进度不变。只听人声，不含伴奏和混响。想听其他段落，可先拖动工作台的播放进度。</small>
+    <p id="auditionHelp"></p>
+  </div>
+</dialog>
+<dialog id="manual"><div class="row"><h3>第一次使用拾音</h3><button class="icon close" aria-label="关闭"><i data-icon="x"></i></button></div>
+<h4>1　跟着录音向导录几段</h4><p>在「我的声音」里可照着样稿说一两分钟，或直接选一首会唱的歌。每次录 30–60 秒，前后各留半秒，先听一遍再继续。关掉外放，离麦克风一掌远，用自己舒服的调清唱。每段录音按当时选中的步骤分类，可随时修改。收起向导可自由录音。</p>
+<h4>2　保存素材，逐步训练</h4><p>点「保存并分析」可分多次积累录音。根据录音分析补齐音区，再用 10–20 分钟的清唱尝试标准训练。也可以一次「保存并训练」。新录音自动加入选中的声音库，续训会同时使用启用的新旧录音。任务完成前请保持电脑唤醒。</p>
+<h4>比较和回退</h4><p>「版本与对比」可在「我的原声」和不同版本的模型输出之间切换，试听同一段录音。跨旋律参考分单独计算。点「设为当前」可恢复那版的翻唱模型和续训起点。已有录音、其余版本和已导出的作品仍保留。</p>
+<h4>3　选歌并生成翻唱</h4><p>导入有原唱的歌曲，选音色后点「生成翻唱」。旋律、歌词和节奏来自原唱。只需要伴奏时，点「仅分离人声」，再切换到伴奏下载。只有纯伴奏时，请另录一条领唱。</p>
+<p>「经典翻唱」使用训练好的音色。「SoulX 演绎」从已启用的录音中选一段连续人声做参考，点「保存并分析」后就能用，不必训练。建议选一段清晰、无伴奏的独唱。录音库里的训练版本不影响演绎。</p>
+<p>想听不同唱法，导入歌曲后在 SoulX 下选「试听小样」。拖动歌曲进度可换段试听。抒情会收稳音准，给长音尾部加上轻颤，原伴奏保持不变。满意后点「生成整首」。</p>
+<h4>4　精修经典翻唱</h4><p>在「录音室精修」里先试「唱片级精修」。已有经典翻唱时，拖到想听的一句，点「精修前后」切换试听约 12 秒。试听会短暂使用显卡，请等其他任务结束后再试。整首处理会参考前后乐句，细节可能略有不同。</p>
+<p>点「重新混音」从当前版本的「新歌声」另存一版，反复调整也不会叠加精修。点「生成翻唱」会重新换声，再做精修。完成后切到「精修后」可下载单独的人声。</p>
+<h4>5　美化人声与混音</h4><p>先试「自然」45%。希望声音更厚实可选「温暖」，想让咬字更清楚可选「明亮」。已分轨或翻唱过的作品，选好效果后点「对比试听」听同一段人声。点「重新混音」另存成品，原始歌声和旧版本都会保留。</p>
+<p>声音发硬可降低融合度，音域差得多可试高低八度。改音色、融合度或八度后需要再次「生成翻唱」。正延迟让人声晚一点。下载按钮保存当前音轨。</p>
+<p class="note" id="hardware"></p><button id="exit" class="secondary">关闭本机服务</button></dialog>
+<div id="toast" role="status" hidden></div>
+</body></html>

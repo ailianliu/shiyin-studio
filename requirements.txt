@@ -1,0 +1,18 @@
+# Windows x64, CPython 3.13. Install a CUDA-enabled PyTorch build separately
+# before installing this file. The local build used torch 2.14.1+cu130.
+# Example for a compatible NVIDIA driver and the CUDA 13.0 wheel index:
+# python -m pip install torch --index-url https://download.pytorch.org/whl/cu130
+# python -m pip install -r requirements.txt
+
+numpy>=2.1,<3
+scipy>=1.15,<2
+soundfile>=0.13,<1
+imageio-ffmpeg>=0.6,<1
+safetensors>=0.5,<1
+PyYAML>=6.0.2,<7
+
+fastapi>=0.115.6,<1
+starlette>=0.41.3,<2
+pydantic>=2.10,<3
+uvicorn>=0.34,<1
+python-multipart>=0.0.20,<1

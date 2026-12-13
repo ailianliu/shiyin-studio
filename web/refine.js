@@ -1,0 +1,88 @@
+'use strict';
+
+const refinePresets={
+  off:{tip:'想让长音更稳、轻重更匀，可以先试「唱片级精修」。'},
+  natural:{name:'自然演唱',tip:'轻调音准和力度，尽量保留原来的起伏。',
+    tune:20,stability:25,vibrato:100,level:25,breath:15,repair:true},
+  studio:{name:'唱片级精修',tip:'稳住长音，平衡轻重，保留自然颤音。',
+    tune:35,stability:40,vibrato:90,level:45,breath:30,repair:true},
+  strong:{name:'极致精修',tip:'修音更明显，可能会损失一些自然感。',
+    tune:65,stability:70,vibrato:80,level:60,breath:45,repair:true}
+};
+const refineLevels=['tune','stability','vibrato','level','breath'];
+// Remix and both auditions follow the saved take, even after switching engines.
+function classicTake(v=version){
+  return !!v?.take&&v.take!=='vocals'&&v.engine!=='soulx';
+}
+function refineSettings(){
+  const result={preset:value('refine'),repair:$('refine_repair').checked};
+  for(const key of refineLevels)result[key]=+$('refine_'+key).value;
+  return result;
+}
+function fineTuned(settings){
+  const preset=refinePresets[settings?.preset];
+  return !!preset?.name&&[...refineLevels,'repair'].some(k=>settings[k]!=null&&settings[k]!==preset[k]);
+}
+function refineName(settings){
+  return (refinePresets[settings?.preset]?.name||'精修')+(fineTuned(settings)?'（微调）':'');
+}
+function refineLabel(v){
+  return v?.refined?' · '+refineName(v.refine):'';
+}
+function showRefineStats(v){
+  const report=v?.refined&&v.refine_report;
+  const stats=[];
+  if(report?.tuned_seconds>0)stats.push('修音 '+report.tuned_seconds+' 秒');
+  if(report?.rerendered_count>0)stats.push('局部换声修复 '+report.rerendered_count+' 处');
+  if(report?.level_peak_db>0)stats.push('力度最多调整 '+report.level_peak_db+' dB');
+  if(report?.breath_seconds>0)stats.push('减弱疑似气声 '+report.breath_seconds+' 秒');
+  if(report?.skipped_count>0)stats.push(report.skipped_count+' 处跳音未确认，已保留');
+  if(report&&!stats.length)stats.push('没有检测到需要处理的片段');
+  $('refineStats').hidden=!stats.length;
+  $('refineStats').textContent='本版精修 · '+stats.join(' · ');
+}
+function expandRefine(open){
+  $('refineToggle').setAttribute('aria-expanded',String(open));
+  $('refineAdvanced').hidden=!open;
+}
+function renderRefine(){
+  const eligible=classicTake(),soul=isSoul(),preset=value('refine'),off=preset==='off';
+  $('refineBox').hidden=soul&&!eligible;
+  $('refineTip').textContent=refinePresets[preset].tip;
+  $('refineToggle').hidden=off;
+  if(off)expandRefine(false);
+  $('refineReset').disabled=!fineTuned(refineSettings());
+  $('refineCompare').hidden=!eligible;
+  $('refineCompare').disabled=busy||off;
+  $('refineCompare').title=busy?'请等当前任务完成后再试听':off?'请先选择精修档位':'从当前进度听约 12 秒，开头自动跳过前奏';
+  const scope=soul&&eligible?'精修仅用于当前经典版本的重新混音。SoulX 演绎不加精修。':
+    off?'':!eligible?'生成经典翻唱后，可对比精修前后的同一句。':
+    busy?'当前任务完成后可对比试听。':'';
+  $('refineScope').hidden=!scope;
+  $('refineScope').textContent=scope;
+}
+function restoreRefine(settings,collapse=true){
+  const preset=refinePresets[settings?.preset]?.name?settings.preset:'off';
+  const defaults=refinePresets[preset==='off'?'studio':preset];
+  select('refine',preset);
+  for(const key of refineLevels){
+    const id='refine_'+key;
+    $(id).value=settings?.[key]??defaults[key];
+    updateSlider(id);
+  }
+  $('refine_repair').checked=settings?.repair??defaults.repair;
+  if(collapse)expandRefine(false);
+  renderRefine();
+}
+all('#refine button').forEach(btn=>btn.onclick=()=>{
+  if(value('refine')!==btn.dataset.val)restoreRefine({preset:btn.dataset.val},false);
+});
+for(const key of refineLevels){
+  const id='refine_'+key;
+  $(id).oninput=()=>{updateSlider(id);renderRefine()};
+}
+$('refine_repair').onchange=renderRefine;
+$('refineReset').onclick=()=>restoreRefine({preset:value('refine')},false);
+$('refineToggle').onclick=()=>expandRefine($('refineAdvanced').hidden);
+$('refineCompare').onclick=()=>auditionPair(true);
+restoreRefine();

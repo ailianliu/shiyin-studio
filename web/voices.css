@@ -1,0 +1,104 @@
+/* The voice library shares the main workspace's type and controls. */
+.bankHead,.bankHead label,.bankActions,.bankSummary,.sampleTools,.sampleTitle,.switchPlayer,.rowAudio,.compareIntro,.trainingOptions,#tips strong{display:flex;align-items:center;gap:12px}
+.bankHead{background:white;border:1px solid var(--stroke);padding:13px 19px;border-radius:15px}
+.bankHead label{white-space:nowrap;font-weight:650;gap:8px}
+.bankHead label i{color:var(--purple)}
+.bankHead .text{flex:1;min-width:0;font-weight:600;background:#f8f7ff;border-color:#e7e3fc}
+#voices .training{align-items:stretch;grid-template-columns:1.14fr 1fr}
+.trainingOptions>div{min-width:0;flex:1}
+.trainingOptions>div:first-child{flex:1.45}
+.trainingOptions select{font-size:13px;padding:0 7px}
+.training .field{margin:14px 0 7px}
+.training .note{margin:12px 0}
+.bankFoot,.scoreHelp{font-size:12px;color:var(--dim);margin:12px 0 0;line-height:1.75}
+.bankActions button{min-width:0;padding:0 13px}
+.bankActions #ingest{flex:1}
+.bankActions #train{flex:1.38}
+#stats{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:19px 0 22px;background:linear-gradient(105deg,#f1edff,#f8f6ff);padding:16px 2px;text-align:center;border-radius:13px}
+#stats>div+div{border-left:1px solid #e1dcf6}
+#stats strong,.band strong,#delta,.score strong{font-variant-numeric:tabular-nums}
+#stats strong{font-size:23px;display:block;line-height:1.2;color:#4e35af;margin-bottom:4px}
+.band{display:grid;grid-template-columns:61px 1fr 61px;margin:16px 0;font-size:13px;align-items:start;gap:12px}
+.bandColumn{min-width:0}
+.bandColumn div{background:#efedf7;margin:6px 0 3px;height:8px;border-radius:8px;overflow:hidden}
+.bandColumn b{display:block;border-radius:8px;height:100%;background:linear-gradient(95deg,#9f8afa,#6e54ec);transition:width .25s}
+.band:nth-child(2) b{background:linear-gradient(95deg,#7c70fb,#ac74ef)}
+.band:last-child b{background:linear-gradient(95deg,#aa7af4,#ee92b8)}
+.band small{font-size:11.5px}
+.band strong{text-align:right}
+#tips{margin-top:14px;padding:15px 17px;border-radius:12px;background:#f7f6fd;color:#514874;line-height:1.75;font-size:13px}
+#tips strong{gap:7px;margin-bottom:5px;color:#5b3ac7}
+#tips p+p{margin-top:4px}
+#voices .bankStats{display:flex;flex-direction:column}
+#bands{flex:1}
+.archivePanel{margin:18px 0}
+.historyHeading .segments button{min-width:100px}
+.bankEmpty{min-height:108px;display:flex;align-items:center;justify-content:center;gap:10px;color:var(--dim);font-size:13px;text-align:center}
+.bankEmpty i{color:#a093e6;font-size:20px}
+.bankSummary{font-size:13px;color:#615980;justify-content:space-between;flex-wrap:wrap;gap:4px;margin:16px 0}
+.savedRows,.historyList{max-height:460px;overflow-y:auto}
+.savedRow{display:grid;grid-template-columns:minmax(160px,1fr) auto;align-items:center;gap:14px;border-top:1px solid var(--stroke);padding:15px 0}
+.sampleTitle{gap:9px;margin-bottom:2px}
+.sampleTitle strong{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.sampleTitle small,.currentTag{font-size:11px;background:var(--light);color:#5e42d5;padding:2px 7px;border-radius:6px;white-space:nowrap}
+.sampleMeta p{font-size:12px;color:#777390;margin-top:5px}
+.sampleTools button.secondary,.historyLine button.secondary{height:35px;padding:0 15px;font-size:13px}
+.rowAudio{grid-column:1 / -1;max-width:100%}
+.rowAudio audio{width:min(490px,80%);height:39px}
+.skips{background:#fff6e7;padding:9px 17px;border-radius:11px;color:#92561e;margin-bottom:16px}
+.skips p{font-size:12px;margin:5px 0;overflow-wrap:anywhere}
+.standalone{padding:15px 23px}
+summary{cursor:pointer;font-weight:560}
+.compareIntro{margin:20px 0 12px;flex-wrap:wrap;gap:6px 15px}
+.compareBox{padding:18px 20px;border:1px solid #e6e1fc;border-radius:14px;background:linear-gradient(110deg,#f6f5ff,#faf9ff)}
+.abSelect{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.abSelect label{display:flex;align-items:center;gap:12px;color:#5c36cb;font-size:16px;font-weight:700;min-width:0}
+.abSelect select{height:38px;color:var(--ink);font-size:13px;font-weight:500;min-width:0}
+.switchPlayer{margin-top:14px;gap:20px}
+.switchPlayer .segments{background:#eae6fd}
+.switchPlayer audio{width:100%;height:40px;min-width:0}
+#delta{font-size:13px;font-weight:600;color:#4a34ad;margin-top:12px}
+.historyList{margin-top:15px}
+.historyLine{display:grid;align-items:center;grid-template-columns:1.1fr 2fr 1.2fr auto;gap:10px;padding:15px 0 13px;border-top:1px solid var(--stroke);font-size:13px}
+.historyLine small{display:block;margin-top:3px}
+.score strong{font-size:16px;color:#5938bd}
+.distortedWarn,.badTag{color:#914818;background:#fff5e9;border-radius:8px;font-size:12px}
+.distortedWarn{padding:8px 12px;margin:0 0 12px}
+.badTag{padding:2px 6px;margin-left:5px}
+.compareIntro strong,.coverShortcut{overflow-wrap:anywhere;white-space:normal;text-align:left}
+.coverShortcut{margin-top:12px}
+.archivePanel{scroll-margin-top:15px}
+#testSwitch{flex-shrink:0;gap:2px}
+#testSwitch button{min-width:0;padding:0 11px}
+.abSelect[hidden]+.switchPlayer{margin-top:0}
+@media(max-width:390px){#testSwitch button{padding:0 5px;font-size:12px}}
+@media(max-width:960px){
+ #voices .training{grid-template-columns:1fr}
+ .bankStats #bands{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+ .band{display:flex;flex-wrap:wrap;gap:3px 6px;justify-content:space-between;margin:14px 0 6px}
+ .bandColumn{width:100%;order:3}
+ .savedRow{grid-template-columns:minmax(0,1fr)}
+ .sampleTools{justify-content:flex-end}
+}
+@media(max-width:660px){
+ .bankHead{flex-wrap:wrap;gap:9px;padding:12px}
+ .bankHead label{width:100%}
+ .bankHead button.secondary{padding:0 12px}
+ .trainingOptions{gap:8px}
+ .historyHeading{flex-wrap:wrap;gap:12px}
+ .historyHeading .segments button{min-width:78px}
+ .switchPlayer{align-items:stretch;flex-direction:column;gap:12px}
+ .historyLine{grid-template-columns:1fr 1.45fr}
+ .historyLine button{justify-self:start}
+ .compareBox{padding:13px}
+ .abSelect{grid-template-columns:1fr;gap:9px}
+ .bankActions{gap:7px}
+ .bankActions button{font-size:13px;padding:0 6px}
+ .trainingOptions select{font-size:12px}
+ .sampleTools{justify-content:space-between}
+ #stats strong{font-size:20px}
+ #stats small{font-size:11px}
+ .band small{font-size:11px}
+ .bankStats #bands{gap:10px}
+ .bankEmpty{align-items:flex-start;min-height:auto;margin:22px 0 6px;text-align:left}
+}
