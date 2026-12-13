@@ -20,4 +20,8 @@
 
 Python 依赖见 [requirements.txt](requirements.txt)。PyTorch 单独安装。音频转码由 imageio-ffmpeg 提供的 FFmpeg 执行。
 
-项目未为第一方代码指定统一开源许可证。上表的许可证对应各自的第三方组件。
+## 许可范围
+
+拾音自有代码采用 [Apache License 2.0](LICENSE)，署名见 [NOTICE](NOTICE)。上表所列第三方代码仍按各自的许可证使用。
+
+SoulX-Singer 中的 `flow_matching.py` 标明了 Amphion 的 MIT 许可。`vocoder.py` 包含 Vocos 模块以及来自 ConvNeXt 和 HiFi-GAN 的改编代码。这些部分的版权及 MIT 许可全文见 [SoulX-Singer 第三方声明](vendor/SoulX-Singer/THIRD_PARTY_LICENSES.md)。
