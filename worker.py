@@ -1,4 +1,4 @@
-"""One independent process per job so cancellation also frees the CUDA context."""
+"""One independent process per job so cancellation also releases accelerator memory."""
 from pathlib import Path
 import os
 import shutil
@@ -98,7 +98,7 @@ def run():
             sources.append(wav)
         if seconds < 15:
             raise ValueError("请至少提供 15 秒清晰录音。正式训练建议使用 10 至 20 分钟干净的独唱。")
-        progress(.05, "初始化显卡，首次载入需要一点时间")
+        progress(.05, "准备训练，首次载入需要一点时间")
         from voice import train
         details = train(sources, work / "voice.safetensors", opts['epochs'], at(.05,.99))
         dest.mkdir(exist_ok=True)

@@ -37,6 +37,7 @@ class SnapshotTest(unittest.TestCase):
                 voice.check_waveform(failed)
 
     def test_restored_next_step_matches_uninterrupted(self):
+        self.enterContext(patch.object(voice, 'DEVICE', 'cuda'))
         states = random.getstate(), np.random.get_state(), torch.get_rng_state()
         self.addCleanup(random.setstate, states[0])
         self.addCleanup(np.random.set_state, states[1])
@@ -60,6 +61,38 @@ class SnapshotTest(unittest.TestCase):
             path.write_bytes(b'incomplete')
             with self.assertRaisesRegex(ValueError, '续训存档'):
                 voice._restore_checkpoint(path, *resumed)
+
+    def test_portable_optimizer_and_rng(self):
+        # Test Mac / CPU transfer and importing the old CUDA-only schema
+        # without requiring either GPU on this test host.
+        self.enterContext(patch.object(voice, 'DEVICE', 'mps'))
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root)/'transfer.pt'
+            first = pair()
+            advance(*first)
+            state = torch.tensor([1, 2, 3], dtype=torch.uint8)
+            with patch.object(torch.mps, 'get_rng_state', return_value=state), \
+                 patch.object(torch.cuda, 'get_rng_state', side_effect=AssertionError):
+                voice._save_checkpoint(path, *first, 1, 1)
+            with patch.object(torch.mps, 'set_rng_state') as restore:
+                voice._restore_checkpoint(path, *pair())
+                self.assertTrue(torch.equal(restore.call_args.args[0], state))
+            saved = torch.load(path, weights_only=True, map_location='cpu')
+            del saved['device'], saved['mps_rng']
+            saved['cuda_rng'] = state
+            for name in ('optimizer_g', 'optimizer_d'):
+                saved[name]['param_groups'][0]['fused'] = True
+            torch.save(saved, path)
+            for target in ('mps', 'cpu'):
+                with patch.object(voice, 'DEVICE', target), \
+                     patch.object(torch.mps, 'set_rng_state', side_effect=AssertionError), \
+                     patch.object(torch.cuda, 'set_rng_state', side_effect=AssertionError):
+                    resumed = pair()
+                    self.assertEqual(voice._restore_checkpoint(path, *resumed), (1, 1))
+                    for opt in resumed[2:]:
+                        self.assertFalse(opt.param_groups[0]['fused'])
+                    advance(*resumed)
+                    self.assertEqual(next(iter(resumed[2].state.values()))['step'].item(), 2)
 
     def test_cache_identity_ignores_wav_metadata(self):
         with tempfile.TemporaryDirectory() as root:

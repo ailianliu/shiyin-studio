@@ -36,7 +36,7 @@ WEB = ROOT / 'web'
 
 
 class Refinement(BaseModel, extra="forbid"):
-    preset: Literal['off','natural','studio','strong'] = 'off'
+    preset: Literal['off','auto','natural','studio','strong'] = 'off'
     tune: int = Field(35, ge=0, le=100, strict=True)
     stability: int = Field(40, ge=0, le=100, strict=True)
     vibrato: int = Field(90, ge=0, le=100, strict=True)
@@ -48,7 +48,7 @@ class Refinement(BaseModel, extra="forbid"):
     @classmethod
     def defaults(cls, obj):
         if isinstance(obj, dict):
-            for key, values in [('natural', (20,25,100,25,15)), ('strong', (65,70,80,60,45))]:
+            for key, values in [('auto', (45,40,98,35,22)), ('natural', (20,25,100,25,15)), ('strong', (65,70,80,60,45))]:
                 if obj.get('preset') == key:
                     return {**dict(zip(('tune','stability','vibrato','level','breath'),values)), **obj}
         return obj
@@ -61,6 +61,7 @@ class VocalStyle(BaseModel):
 
 
 class Audition(VocalStyle):
+    saved_version: str = Field('',pattern='^([0-9a-f]{32})?$')
     project: str = Field(pattern='^[0-9a-f]{32}$')
     take: str = Field('vocals', pattern='^(vocals|[0-9a-f]{32})$')
     position: float = Field(0., ge=0., le=3601.)
@@ -92,15 +93,8 @@ class Settings(VocalStyle):
     format: Literal['wav','mp3'] = 'wav'
 
 
-def get_device():
-    try:
-        return subprocess.check_output(['nvidia-smi','--query-gpu=name,memory.total',
-            '--format=csv,noheader,nounits'], creationflags=HIDDEN, timeout=6).decode().splitlines()[0]
-    except (OSError, subprocess.SubprocessError, IndexError):
-        return 'CPU'
-
-
-device = get_device()
+from devices import describe
+device = describe()
 
 
 def stop_worker():
@@ -134,6 +128,8 @@ async def local(request: Request, call_next):
             request.method != "GET" and request.method != "HEAD" and
             (request.headers.get('origin',URL) != URL or request.headers.get("X-Studio") != "local")):
         return JSONResponse({'detail':'只允许本机工作室访问。'},403)
+    if request.url.path.startswith('/api/timbre/') and request.headers.get('sec-fetch-site')=='cross-site':
+        return JSONResponse({'detail':'请在拾音工作台内导出音色。'},403)
     if int(request.headers.get("content-length") or 0) > 2*1024**3:
         return JSONResponse({'detail':'一次导入的文件总大小不能超过 2 GB。'},413)
     response = await call_next(request)
@@ -201,7 +197,7 @@ def state():
     soul = dict(ready=ready, message='' if ready else '请先安装或修复本机 SoulX 模型。',
                 voices=[dict(id=v['id'],name=v['name'],demo=v.get('demo',False),samples=clips)
                         for v in banks if (clips:=soul_reference.choices(v))])
-    return dict(app='singing-studio',device=device,voices=[profiles.summary(v) for v in banks],
+    return dict(app='singing-studio',pid=os.getpid(),device=device,voices=[profiles.summary(v) for v in banks],
                 projects=catalog(PROJECTS),job=status,soul=soul)
 
 
@@ -220,6 +216,50 @@ def profile_info(key):
     if info.get('schema') != profiles.MANIFEST or info.get('id') != key:
         raise HTTPException(400, '这是独立音色，没有可追加的录音库。')
     return info
+
+
+@app.get('/api/timbre/{key}')
+def export_timbre(key:str, version:str=''):
+    from portable import get_export
+    try:
+        path, filename = get_export(key,version)
+        return FileResponse(path,filename=filename,media_type='application/octet-stream')
+    except ValueError as exc:
+        raise HTTPException(400,str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(404,'没有找到可导出的音色。') from exc
+
+
+@app.post('/api/timbre')
+async def import_timbre(request:Request):
+    from portable import MAX_BYTES, import_voice
+    from tempfile import TemporaryDirectory
+    size = int(request.headers.get("content-length") or 0)
+    if not 8 < size <= MAX_BYTES:
+        raise HTTPException(413,'请选择不超过 180 MB 的拾音音色文件。')
+    def publish(path,name):
+        with lock:
+            if refining_preview or (child and child.poll() is None):
+                raise HTTPException(409, '请等待当前任务完成。')
+            return import_voice(path,name)
+    try:
+        import urllib.parse
+        name=urllib.parse.unquote(request.headers.get('X-Voice-Name',''),errors='strict')
+        with TemporaryDirectory(dir=DATA,prefix='.new-voice-') as tmp:
+            file=Path(tmp)/'upload.safetensors'
+            with file.open('xb') as f:
+                async for chunk in request.stream():
+                    if f.tell()+len(chunk)>size:
+                        raise HTTPException(413,'音色文件超出预期大小。')
+                    f.write(chunk)
+                if f.tell()!=size:
+                    raise ValueError('音色文件未传输完整。')
+            key=await run_in_threadpool(publish,file,name)
+        return {'voice':key}
+    except ValueError as exc:
+        raise HTTPException(400,str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(400,'无法保存音色，请检查可用空间。') from exc
 
 
 @app.get('/api/voices/{key}')
@@ -304,7 +344,7 @@ def classic_take(folder, take):
 def audition(s: Audition):
     global refining_preview
     refine = s.refine.preset != 'off'
-    if not refine and (s.beauty == 'off' or not s.beauty_amount):
+    if not s.saved_version and not refine and (s.beauty == 'off' or not s.beauty_amount):
         raise HTTPException(400,'请先选择一种美化风格并调高强度。')
     if not preview_lock.acquire(blocking=False):
         raise HTTPException(409,'正在准备上一段试听，请稍后再试。')
@@ -315,14 +355,27 @@ def audition(s: Audition):
                 raise HTTPException(404, '请先打开一个已分轨的作品。')
             if s.take != 'vocals' and not any(v['take']==s.take for v in read(folder/'info.json')['versions']):
                 raise HTTPException(404, '找不到对应的原始歌声，请重新打开作品。')
-            if refine:
+            if s.saved_version:
+                item = next((v for v in read(folder/'info.json')['versions']
+                             if v['id']==s.saved_version and v['take']==s.take), None)
+                if not item or s.take=='vocals' or not (item.get('refined') or item.get('polished')):
+                    raise HTTPException(404, '这一版还没有处理后的人声。')
+                kind = 'polished' if item.get('polished') else 'refined'
+                filename = f'{kind}-{s.saved_version}.wav'
+                if item[kind] != filename:
+                    raise HTTPException(400,'保存的人声音轨不匹配。')
+            elif refine:
                 if child is not None and child.poll() is None:
                     raise HTTPException(409, '请等当前任务结束后再试听精修。')
                 origin = classic_take(folder, s.take)
                 refining_preview = True
-        from audition import render_pair
-        params = dict(refine=s.refine.model_dump(), origin=origin) if refine else {}
-        before, after, start_time = render_pair(folder/(s.take+'.wav'),s.position,s.beauty,s.beauty_amount,**params)
+        if s.saved_version:
+            from audition import saved_pair
+            before, after, start_time = saved_pair(folder/(s.take+'.wav'),folder/filename,s.position)
+        else:
+            from audition import render_pair
+            params = dict(refine=s.refine.model_dump(), origin=origin) if refine else {}
+            before, after, start_time = render_pair(folder/(s.take+'.wav'),s.position,s.beauty,s.beauty_amount,**params)
         return Response(before+after, media_type='application/octet-stream', headers={
             'X-Before-Bytes': str(len(before)), 'X-Start-Seconds': str(start_time)})
     except (ValueError, OSError, RuntimeError) as exc:
@@ -522,12 +575,29 @@ def open_ui():
         time.sleep(.2)
 
 
+def seed_demo():
+    # Only install the synthesized example when no copy or archive already exists.
+    from tempfile import TemporaryDirectory
+    key='0'*31+'1'
+    source=ROOT/'demo'/'voice'
+    dest=VOICES/key
+    if (not (source/'voice.safetensors').is_file() or dest.exists()
+            or (DATA/'archive'/'voice'/key).exists()):
+        return
+    with TemporaryDirectory(dir=DATA,prefix='.demo-') as temp:
+        staged=Path(temp)/key
+        shutil.copytree(source,staged)
+        if not dest.exists():
+            staged.rename(dest)
+
+
 if __name__ == '__main__':
     os.chdir(ROOT)
     if running():
         if '--open' in sys.argv:
             webbrowser.open(URL)
         sys.exit(0)
+    seed_demo()
     if '--open' in sys.argv:
         threading.Thread(target=open_ui,daemon=False).start()
     print("拾音工作室  "+URL+"    退出请按 Ctrl+C",flush=True)

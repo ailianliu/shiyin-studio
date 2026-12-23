@@ -20,7 +20,7 @@ def _model():
 
     with MODEL_PATH.open("rb") as f:
         if hashlib.file_digest(f, "sha256").hexdigest() != MODEL_SHA256:
-            raise ValueError("音色比较模型不完整，请运行 setup_similarity.ps1 修复。")
+            raise ValueError("音色比较模型不完整，请检查本机的 CAM++ 文件。")
         f.seek(0)
         return CAMPlus(torch.load(f, map_location="cpu", weights_only=True))
 

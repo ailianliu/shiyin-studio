@@ -7,8 +7,6 @@ import os
 
 BASE = Path(__file__).resolve().parent
 MODELS = {
-    'SoulX-Singer/model-svc.pt':'38e72d9e15be6eef3cc937daaf81421a7b5b546816786530bb9aa346cee5d43c',
-    'SoulX-Singer/whisper-base.safetensors':'07cadb9f25677c8d50df603e66a98fbd842cce45047139baeb16e6219a1e807b',
     'similarity/campplus_cn_common.bin':'3388cf5fd3493c9ac9c69851d8e7a8badcfb4f3dc631020c4961371646d5ada8',
     'rvc/f0D40k.pth':'6b6ab091e70801b28e3f41f335f2fc5f3f35c75b39ae2628d419644ec2b0fa09',
     'rvc/f0G40k.pth':'3b2c44035e782c4b14ddc0bede9e2f4a724d025cd073f736d4f43708453adfcb',
@@ -31,27 +29,21 @@ def check():
     import python_multipart
     print('Python',sys.version.split()[0], '  PyTorch',torch.__version__)
     print('音频',subprocess.check_output([imageio_ffmpeg.get_ffmpeg_exe(),'-version']).splitlines()[0].decode())
-    if not torch.cuda.is_available():
-        raise RuntimeError('无法使用 NVIDIA 显卡，训练需要可用的 CUDA 驱动。')
-    x = torch.eye(256,device='cuda')
-    if not torch.equal(x @ x, x):
-        raise RuntimeError('显卡计算测试失败。')
-    print('显卡', torch.cuda.get_device_name(0))
+    from devices import describe, device_for
+    print('计算设备', describe())
+    for target in {device_for('rvc'), device_for('separation')}:
+        x = torch.eye(256,device=target)
+        if not torch.equal(x @ x, x):
+            raise RuntimeError('计算设备测试失败。')
     for file, expected in MODELS.items():
-        if file.startswith('SoulX-Singer/') and not (BASE/'models/SoulX-Singer').exists():
-            print('跳过未安装的可选模型',file)
-            continue
         with (BASE/'models'/file).open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest() != expected:
                 raise RuntimeError('文件不完整，请从备份恢复 '+file)
         print('校验通过',file)
-    for file in ['studio.py','worker.py','profiles.py','sample_quality.py','similarity.py',
+    for file in ['studio.py','devices.py','portable.py','worker.py','profiles.py','sample_quality.py','similarity.py',
                  'refinement.py','vocal_pitch.py','vocal_shift.py','vocal_repair.py',
                  'vocal_levels.py','web/refine.js','web/refine.css',
-                 'soul_engine.py','soul_layers.py','soul_whisper.py','soul_reference.py',
-                 'soul_performance.py','web/soul.js','web/soul.css','audition.py','web/beauty.js',
-                 'vendor/SoulX-Singer/soulxsinger/config/soulxsinger.yaml',
-                 'vendor/SoulX-Singer/soulxsinger/models/soulxsinger_svc.py',
+                 'audition.py','web/beauty.js','web/performer.js','web/mac.css',
                  'web/index.html','web/app.js','web/style.css','web/voices.js','web/voices.css',
                  'vendor/Applio/rvc/lib/algorithm/synthesizers.py','vendor/separation/roformer.py']:
         if not (BASE/file).is_file():

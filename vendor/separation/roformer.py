@@ -2,6 +2,7 @@
 
 Each band has its own projection and complex-valued output mask. Keep
 normalization, residuals and the FFT in float32 even with half weights.
+Mac adaptation: run the model on MPS with a full-precision retry.
 """
 from pathlib import Path
 
@@ -32,7 +33,7 @@ def _mel_slices():
 class VocalSeparator:
     def __init__(self, weights: Path, device: str):
         self.device = torch.device(device)
-        self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
+        self.dtype = torch.float16 if self.device.type in ("cuda", "mps") else torch.float32
         self.params = {}
         for name, value in load_file(str(weights)).items():
             # The '.gamma' scales and rotary frequencies are used in fp32.
@@ -80,6 +81,18 @@ class VocalSeparator:
     @torch.inference_mode()
     def predict(self, stereo):
         """Stereo in and out, shape (samples, 2), one window per call."""
+        result = self._predict(stereo)
+        if self.device.type == "mps" and self.dtype == torch.float16 and not np.isfinite(result).all():
+            # Keep subsequent windows in float32 after an FP16 overflow. The
+            # caller validates this retry before writing either audio track.
+            print("分离模型半精度输出异常，正在 Apple GPU 上改用单精度重试。", flush=True)
+            self.dtype = torch.float32
+            for name, value in self.params.items():
+                self.params[name] = value.float()
+            result = self._predict(stereo)
+        return result
+
+    def _predict(self, stereo):
         audio = torch.as_tensor(stereo, device=self.device, dtype=torch.float32).T
         spec = torch.stft(audio, FFT, HOP, window=self.window, return_complex=True)
         # (time, frequency, left/right, real/imaginary)

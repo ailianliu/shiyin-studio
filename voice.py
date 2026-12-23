@@ -1,7 +1,9 @@
-"""Single-speaker RVC v2 at 40 kHz. All weights and features stay on disk locally."""
+"""Single-speaker RVC v2 at 40 kHz. Local Mac adaptation with portable checkpoints."""
+from contextlib import nullcontext
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import sys
 import time
@@ -17,6 +19,7 @@ from safetensors import SafetensorError
 from safetensors.torch import save_file, load_file
 
 from contentvec import ContentVec
+from devices import device_for
 ROOT = Path(__file__).resolve().parent
 RVC = ROOT / "vendor" / "Applio"
 MODELS = ROOT / "models" / "rvc"
@@ -28,7 +31,7 @@ from rvc.lib.algorithm.commons import slice_segments
 from rvc.train.losses import discriminator_loss, kl_loss, feature_loss, generator_loss
 from rvc.train.mel_processing import spectrogram_torch, spec_to_mel_torch
 
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+DEVICE = device_for('rvc')
 torch.set_num_threads(6)
 torch.set_float32_matmul_precision("high")
 SR = 40000
@@ -196,19 +199,37 @@ def batch(items):
     return lengths, y, pitch, phones
 
 
+def _cpu_snapshot(state):
+    """Copy model and AdamW tensor state to CPU without mutating the live optimizer."""
+    if torch.is_tensor(state):
+        return state.detach().cpu()
+    if isinstance(state, dict):
+        result = state.copy()
+        for key, value in state.items():
+            result[key] = _cpu_snapshot(value)
+        if hasattr(state, '_metadata'):
+            result._metadata = state._metadata
+        return result
+    if isinstance(state, list):
+        return [_cpu_snapshot(value) for value in state]
+    return state
+
+
 def _save_checkpoint(path, net, disc, opt_g, opt_d, epochs, steps):
     # Store only plain types and tensors so even the RNG can be loaded with
     # weights_only. The optimizer groups contain the already decayed next LR.
     algo, keys, pos, gauss, cached = np.random.get_state()
     _save_atomic(path, {
         'format': CHECKPOINT_FORMAT,
-        'generator': net.state_dict(), 'discriminator': disc.state_dict(),
-        'optimizer_g': opt_g.state_dict(), 'optimizer_d': opt_d.state_dict(),
+        'device': DEVICE,
+        'generator': _cpu_snapshot(net.state_dict()), 'discriminator': _cpu_snapshot(disc.state_dict()),
+        'optimizer_g': _cpu_snapshot(opt_g.state_dict()), 'optimizer_d': _cpu_snapshot(opt_d.state_dict()),
         'total_epochs': epochs, 'total_steps': steps,
         'random_state': random.getstate(),
         'numpy_rng': (algo, keys.tolist(), pos, gauss, cached),
         'torch_rng': torch.get_rng_state(),
-        'cuda_rng': torch.cuda.get_rng_state(),
+        'cuda_rng': torch.cuda.get_rng_state() if DEVICE == 'cuda' else None,
+        'mps_rng': torch.mps.get_rng_state() if DEVICE == 'mps' else None,
     }, torch.save)
 
 
@@ -223,6 +244,11 @@ def _restore_checkpoint(path, net, disc, opt_g, opt_d):
         net.load_state_dict(saved['generator'])
         disc.load_state_dict(saved['discriminator'])
         for opt, name in [(opt_g, 'optimizer_g'), (opt_d, 'optimizer_d')]:
+            # load_state_dict decides where AdamW's step tensor lives from the
+            # saved flags. Use the target backend's flags *before* that copy.
+            for old, current in zip(saved[name]['param_groups'], opt.param_groups):
+                for flag in ('fused', 'foreach', 'capturable'):
+                    old[flag] = current[flag]
             opt.load_state_dict(saved[name])
             if not opt.state or not all(0 < g['lr'] <= 1.e-4 for g in opt.param_groups):
                 raise ValueError("训练参数异常")
@@ -230,7 +256,12 @@ def _restore_checkpoint(path, net, disc, opt_g, opt_d):
         np.random.set_state((algo, np.array(keys, dtype=np.uint32), pos, gauss, cached))
         random.setstate(saved['random_state'])
         torch.set_rng_state(saved['torch_rng'])
-        torch.cuda.set_rng_state(saved['cuda_rng'])
+        # CUDA and Metal random states are not interchangeable. On a device
+        # change keep the new accelerator's seed, preserving all portable state.
+        if DEVICE == 'cuda' and saved.get('cuda_rng') is not None:
+            torch.cuda.set_rng_state(saved['cuda_rng'])
+        if DEVICE == 'mps' and saved.get('mps_rng') is not None:
+            torch.mps.set_rng_state(saved['mps_rng'])
         return epochs, steps
     except (torch.cuda.OutOfMemoryError, MemoryError):
         raise
@@ -253,14 +284,37 @@ def check_waveform(wave):
     return fraction
 
 
+def _batch_size():
+    override = os.getenv('SHIYIN_RVC_BATCH_SIZE')
+    if override:
+        try:
+            if 1 <= int(override) <= 16:
+                return int(override)
+        except ValueError:
+            pass
+        raise ValueError('SHIYIN_RVC_BATCH_SIZE 需要是 1 到 16 之间的整数。')
+    if DEVICE == 'cuda':
+        return 8 if torch.cuda.mem_get_info()[0] > 11 * 1024**3 else 3
+    if DEVICE == 'mps':
+        # Unified memory is shared with macOS. Leave headroom for the OS,
+        # optimizer, FP32 discriminator activations and the CPU-side dataset.
+        budget = torch.mps.recommended_max_memory() - torch.mps.driver_allocated_memory()
+        return 8 if budget >= 24 * 1024**3 else (4 if budget >= 10 * 1024**3 else 2)
+    return 3
+
+
+def _discriminator_precision():
+    if DEVICE == 'cuda' and torch.cuda.is_bf16_supported():
+        return torch.autocast('cuda', dtype=torch.bfloat16)
+    return nullcontext()
+
+
 def train(paths, output, epochs, progress, *, resume=None, checkpoint=None, cache_dir=None):
     """Train additional epochs on exactly the supplied selection, optionally resuming.
 
     The inference-only output is separate from the full epoch-boundary checkpoint.
     cache_dir holds per-recording features, never prior versions' training sets.
     """
-    if DEVICE != 'cuda':
-        raise ValueError("未连接到 NVIDIA 显卡，请检查驱动并重新启动工作室。")
     if type(epochs) is not int or epochs < 1:
         raise ValueError("训练轮数必须是正整数。")
     if any(Path(p).resolve() == Path(output).resolve() for p in (resume, checkpoint) if p is not None):
@@ -268,7 +322,10 @@ def train(paths, output, epochs, progress, *, resume=None, checkpoint=None, cach
     progress(.02, "正在分析录音，检查可复用的特征" if cache_dir else "载入 ContentVec 和 RMVPE，分析你的录音")
     samples, voiced = dataset(list(paths), progress, cache_dir)
     progress(.23, "正在恢复上版模型和训练进度" if resume is not None else "准备 40 kHz 训练模型")
-    torch.cuda.empty_cache()
+    if DEVICE == 'cuda':
+        torch.cuda.empty_cache()
+    elif DEVICE == 'mps':
+        torch.mps.empty_cache()
     # Encoder creation on cache misses must not change the generator's seed.
     random.seed(109)
     np.random.seed(109)
@@ -283,7 +340,7 @@ def train(paths, output, epochs, progress, *, resume=None, checkpoint=None, cach
             del w
         model.train().to(DEVICE)
     opts = [torch.optim.AdamW(m.parameters(), lr=FINETUNE_LR, betas=(.8,.99), eps=1.e-8,
-                              fused=True) for m in (net, disc)]
+                              fused=DEVICE == 'cuda') for m in (net, disc)]
     opt_g, opt_d = opts
     prior_epochs, prior_steps = 0, 0
     if resume is not None:
@@ -291,7 +348,8 @@ def train(paths, output, epochs, progress, *, resume=None, checkpoint=None, cach
         for opt in opts:
             for group in opt.param_groups:
                 group['lr'] = min(FINETUNE_LR,group['lr'])
-    bsize = 8 if torch.cuda.mem_get_info()[0] > 11 * 1024**3 else 3
+    bsize = _batch_size()
+    print(f'RVC training device={DEVICE} batch_size={bsize} samples={len(samples)}', flush=True)
     batches = math.ceil(len(samples)/bsize)
     total = batches * epochs
     step = 0
@@ -310,7 +368,7 @@ def train(paths, output, epochs, progress, *, resume=None, checkpoint=None, cach
             fake, ids, _, mask, (_, zp, mp, lp, _, lq) = net(
                 phones, lengths, pitch_ids(pitch), pitch, spec, lengths, sid)
             real = slice_segments(y, ids*HOP, 12800)[:, None]
-            with torch.autocast('cuda', dtype=torch.bfloat16):
+            with _discriminator_precision():
                 dr, df, _, _ = disc(real, fake.detach())
                 loss_d = discriminator_loss(dr, df)[0]
             loss_d.backward()
@@ -320,7 +378,7 @@ def train(paths, output, epochs, progress, *, resume=None, checkpoint=None, cach
             loss_mel = 45 * F.l1_loss(mel(spectrogram(fake[:,0].float())),
                                      mel(spectrogram(real[:,0].float())))
             loss_kl = kl_loss(zp.float(), lq.float(), mp.float(), lp.float(), mask.float())
-            with torch.autocast('cuda', dtype=torch.bfloat16):
+            with _discriminator_precision():
                 _, df, fr, ff = disc(real, fake)
                 loss_g = generator_loss(df)[0] + feature_loss(fr, ff) + loss_mel + loss_kl
             loss_g.backward()
@@ -345,7 +403,8 @@ def train(paths, output, epochs, progress, *, resume=None, checkpoint=None, cach
             for group in opt.param_groups:
                 group['lr'] *= .999875
     # Test the actual inference path as well as the posterior used during training.
-    with torch.no_grad(), torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+    devices = [torch.cuda.current_device()] if DEVICE == 'cuda' else ([0] if DEVICE == 'mps' else [])
+    with torch.no_grad(), torch.random.fork_rng(devices=devices, device_type=DEVICE):
         net.eval()
         sample = max(samples, key=lambda item: int((item[2] > 0).sum()))
         lens, _, fundamental, ph = batch([sample])

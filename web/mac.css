@@ -1,0 +1,47 @@
+body,.device,output{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+.device{white-space:nowrap}
+.tonepanel{display:flex;flex-direction:column;gap:13px}
+.tonepanel .voiceChoice{margin:0;padding:11px 14px}
+.tonepanel .voiceChoice select{width:100%;text-overflow:ellipsis}
+.tonepanel .voiceChoice small{overflow-wrap:anywhere}
+.tonepanel .setting input{margin-bottom:0}
+.tonepanel .row>span{font-weight:520;flex-shrink:0}
+.octave .segments{width:min(76%,264px)}
+.octave button{padding-inline:5px;min-width:0}
+.bankShortcuts{flex-wrap:wrap;gap:8px 16px}
+.bankShortcuts h3{margin-right:auto}
+.bankShortcuts button{min-height:28px}
+#refineBox #refine button:first-child{flex:1.3}
+#refineBox #refine button:last-child{flex:.8}
+#refineBox #refine button[data-val=studio]{flex:1.1}
+#refine button.sel[data-val=auto]{background:var(--purple);color:white}
+#savedCompare{font-size:13px;gap:5px;flex-shrink:0;height:30px;padding:0 11px;background:#ffffff1c;border:1px solid #ffffff45;border-radius:8px}
+#savedCompare:hover{background:#ffffff36;color:white}
+.takeReview,.voiceTools{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.takeReview:has(#savedCompare:not([hidden])){margin-top:12px}
+.takeReview #refineStats{margin:0}
+#importForm{display:grid;gap:12px}
+#importForm input{min-width:0;width:100%;margin:0}
+#importFile{background:var(--pale);border-radius:10px;padding:15px}
+#importNote{overflow-wrap:anywhere}
+.modelExport{font-size:12px}
+@media(max-width:960px){
+ .tonepanel .row{gap:8px}
+ .footrow .buttons{flex-shrink:0}
+ .device{font-size:11px}
+}
+@media(max-width:760px){
+ .tonepanel{gap:15px}
+ .octave button{height:34px}
+ .takeReview{gap:8px}
+ .voiceTools{gap:8px}
+ .voiceTools .link{font-size:12px}
+ .bankShortcuts{gap:6px 12px}
+ #voiceList .item{flex-wrap:wrap}
+}
+
+@media(min-width:761px){
+ .hero:has(#loaded:not([hidden])):before{background-position:right center;background-size:auto 100%;mask-image:linear-gradient(90deg,transparent 8%,#0004 49%,#000 70%)}
+ .hero:has(#loaded:not([hidden])){padding-block:25px}
+ #loaded .minor select{max-width:60%}
+}

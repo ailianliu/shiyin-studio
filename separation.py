@@ -1,4 +1,7 @@
-"""Offline, bounded-memory stereo vocal isolation for the cover studio."""
+"""Offline, bounded-memory stereo vocal isolation for the cover studio.
+
+Mac adaptation: select Apple GPU through the shared device policy.
+"""
 
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -57,23 +60,29 @@ def separate(source: Path, vocals: Path, instrumental: Path,
     if len(set(files)) < 3:
         raise ValueError("原曲、人声和伴奏文件必须分别保存。")
     if not MODEL_PATH.is_file() or MODEL_PATH.stat().st_size != MODEL_BYTES:
-        raise FileNotFoundError("缺少完整的人声分离模型，请运行 setup_separation.ps1 重新安装。")
+        raise FileNotFoundError("缺少完整的人声分离模型，请检查 models/separation 下的分离权重。")
     progress(0.01, "加载本机人声分离模型")
     import torch
+    from devices import device_for
     from vendor.separation.roformer import VocalSeparator
 
     with ExitStack() as stack:
         track = stack.enter_context(sf.SoundFile(files[0]))
         if track.samplerate != RATE or track.channels != 2 or len(track) == 0:
             raise ValueError("分离需要非空的 44.1 kHz 双声道音频。")
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = device_for("separation")
         if device == "cpu":
             torch.set_num_threads(min(8, torch.get_num_threads()))
         model = VocalSeparator(MODEL_PATH, device)
-        progress(0.07, "正在用显卡分离人声" if device == "cuda" else "正在用 CPU 分离人声，速度较慢")
+        label = {"mps": "Apple GPU · MPS", "cuda": "NVIDIA GPU", "cpu": "CPU"}[device]
+        progress(0.07, f"正在用 {label} 分离人声")
         outputs = []
         for path in files[1:]:
             path.parent.mkdir(parents=True, exist_ok=True)
             outputs.append(stack.enter_context(sf.SoundFile(path, "w", RATE, 2, subtype="FLOAT", format="WAV")))
-        _split(track, *outputs, model.predict, progress)
+        _split(track, *outputs, model.predict, lambda p, message: progress(p, f"{label} · {message}"))
+        # The same process can run RVC or SoulX immediately after separating.
+        del model
+        if device == "mps":
+            torch.mps.empty_cache()
     progress(1.0, "人声和伴奏已分别保存")

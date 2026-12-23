@@ -34,7 +34,7 @@ function renderBank(){
   $('methodWrap').hidden=!bank?.current;
   $('useBank').hidden=!bank?.current;
   $('useBank').textContent=bank?.number?'用 V'+bank.number+' 翻唱':'';
-  renderSoulShortcut();
+
   $('name').value='';
   $('method').value=bank?.versions.find(v=>v.id===bank.current)?.distorted?'fresh':'resume';
   $('epochs').value=bank?.current?'15':'60';
@@ -128,7 +128,7 @@ async function updateBank(action,item,field){
     }else{
       const pos=document.querySelector('.savedRows')?.scrollTop||0;
       if(action!=='label')resetReview();
-      stats();listAudio();trainingHelp();guideProgress();renderSoulShortcut();
+      stats();listAudio();trainingHelp();guideProgress();
       document.querySelector('.savedRows').scrollTop=pos;
     }
   }catch(e){
@@ -178,7 +178,7 @@ function renderVersions(demo){
      ${cover?`<button class="link coverShortcut" id="openVocal">${icon('playCircle')}听实际翻唱《${esc(cover.p.name)}》的单独人声</button>`:''}`}
      ${showScore?'<details class="scoreHelp"><summary>跨旋律参考分怎么算？</summary><p>为了让历次分数可比，每版都另用《晴窗》的 12 秒合成旋律测试，与固定原声比较音色特征。分数在 −1 到 1 之间，与上方同段试听分开计算。它不能换算为像你的百分比，也不能衡量咬字或自然度。</p></details>':''}
      <div class="historyList">${versions.map(v=>`<div class="historyLine">
-       <div><strong>V${v.number}</strong> ${v.id===now?'<span class="currentTag">当前</span>':''}${v.distorted?'<span class="badTag">失真</span>':''}<small>${demo?'合成清唱':date(v.created)}</small></div>
+       <div><strong>V${v.number}</strong> ${v.id===now?'<span class="currentTag">当前</span>':''}${v.distorted?'<span class="badTag">失真</span>':''}<small>${demo?'合成清唱':date(v.created)}</small>${demo?'':`<a class="link modelExport" href="/api/timbre/${info.id}?version=${v.id}" download>导出音色</a>`}</div>
        <div><strong>${v.parent?'从 V'+v.parent+' 续训':'从基础模型训练'} · ${v.epochs} 轮</strong>
        <small>${v.sampled?'抽样 ':''}${clock(v.duration)} 素材 · 累计 ${v.total_epochs} 轮</small></div>
        <div class="score"><strong>${showScore?asScore(v.score):'—'}</strong><small>${showScore?'跨旋律参考分':'参考有重叠'}</small></div>
@@ -237,19 +237,6 @@ function useBank(){
   if(!bank?.current)return;
   switchEngine('rvc',bank.id);location.hash='studio';
 }
-function renderSoulShortcut(){
-  const voice=bank&&soulBank(bank.id);
-  $('useSoulBank').hidden=!voice?.samples.some(eligibleSample);
-}
-$('useSoulBank').onclick=()=>{
-  if(!bank)return;
-  switchEngine('soulx',bank.id,'');location.hash='studio';
-};
-$('voiceLink').parentElement.onclick=()=>{
-  if(!isSoul())return;
-  const selected=soulBank($('voice').value);
-  if(selected&&!selected.demo&&selected.id!==bank?.id)changeSelection(selected.id);
-};
 $('useBank').onclick=useBank;
 $('showAudio').onclick=()=>showPanel('audio');
 $('showVersions').onclick=()=>showPanel('versions');

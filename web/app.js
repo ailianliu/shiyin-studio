@@ -36,7 +36,7 @@ function route(){
   const page=['voices','library'].includes(section)?section:'studio';
   all('.page').forEach(p=>p.hidden=p.id!==page);
   all('nav a').forEach(el=>el.classList.toggle('active',el.hash==='#'+page));
-  if(page!=='studio'){a.pause();$('beautyDialog').close();$('soulDialog').close()}
+  if(page!=='studio'){a.pause();$('beautyDialog').close();}
   if(page!=='voices') all('#voices audio').forEach(el=>el.pause());
   window.scrollTo(0,0);
 }
@@ -60,7 +60,7 @@ function select(id,val){
     b.setAttribute('aria-pressed',String(picked));
   });
   if(id==='beauty')renderBeauty();
-  if(id==='performance')renderPerformance();
+
 }
 function value(id){return document.querySelector('#'+id+' .sel').dataset.val}
 all('.segments button[data-val]').forEach(b=>b.onclick=()=>select(b.parentNode.id,b.dataset.val));
@@ -68,7 +68,7 @@ $('reset').onclick=()=>{
   for(const id of controls.slice(1)){$(id).value=$(id).defaultValue;updateSlider(id)}
   select('format','wav');select('beauty','natural');
   restoreRefine();
-  if(isSoul())restorePerformance();
+
 };
 async function api(path,body){
   let res;
@@ -83,8 +83,8 @@ document.querySelector('.voiceChoice').onclick=e=>{
 function renderVoices(prefer){
   renderPerformer(prefer);
   $('voiceList').innerHTML=data.voices.filter(v=>!v.schema).map(v=>`<div class="item"><span class="avatar">${icon('wave')}</span>
-    <div class="itemtext"><strong>${esc(v.name)}</strong><small>${v.demo?'内置示例':date(v.updated)} · ${clock(v.duration)} · ${v.epochs} 轮</small></div>
-    <button class="secondary use" data-id="${v.id}">使用</button>${v.demo?'':archiveBtn(v.id)}</div>`).join('')||'<p class="note">训练好的音色会出现在这里。</p>';
+    <div class="itemtext"><strong>${esc(v.name)}</strong><small>${v.demo?'内置示例':v.imported?'导入音色':date(v.updated)} · ${v.imported?'':clock(v.duration)+' · '}${v.epochs} 轮</small></div>
+    <a class="link" href="/api/timbre/${v.id}" download>导出音色</a><button class="secondary use" data-id="${v.id}">使用</button>${v.demo?'':archiveBtn(v.id)}</div>`).join('')||'<p class="note">训练好的音色会出现在这里。</p>';
   all('.use').forEach(b=>b.onclick=()=>{switchEngine('rvc',b.dataset.id);location.hash='studio'});
   all('#voiceList .archive').forEach(b=>b.onclick=()=>archive('voice',b.dataset.id));
 }
@@ -118,11 +118,12 @@ function setPlayer(){
   $('remix').innerHTML=icon('mix')+(version?'重新混音':'混合原分轨');
   renderBeauty();
   showRefineStats(version);
+  $('savedCompare').hidden=!(classicTake()&&(version?.refined||version?.polished));
   if(!has)return;
   $('title').textContent=project?.name||input.name;
   $('version').hidden=!project?.versions.length;
   if(project){
-    $('version').replaceChildren(...project.versions.map((v,i)=>new Option('版本 '+(project.versions.length-i)+' · '+v.name+performanceLabel(v)+refineLabel(v)+beautyLabel(v)+' · '+v.format.toUpperCase(),v.id)));
+    $('version').replaceChildren(...project.versions.map((v,i)=>new Option('版本 '+(project.versions.length-i)+(v.refined?refineLabel(v):' · '+v.name)+beautyLabel(v)+' · '+v.format.toUpperCase(),v.id)));
     if(version)$('version').value=version.id;
     $('version').title=version?.reference_name?'参考录音 · '+version.reference_name:$('version').selectedOptions[0]?.text||'';
     tracks=[];
@@ -151,10 +152,10 @@ function setTrack(i,keep){
     :(input.demo?'原创合成试音 · 电子音色，无真人录音':'已在本机载入 · 生成时自动分离人声和伴奏');
   if(version?.refined){
     if(t.file===version.take+'.wav')$('trackInfo').textContent+=' · 精修前';
-    if([version.refined,version.polished,version.file].includes(t.file))$('trackInfo').textContent+=refineLabel(version);
+    if([version.refined,version.polished].includes(t.file))$('trackInfo').textContent+=refineLabel(version);
   }
   if(version?.polished){
-    if(t.file===version.polished||t.file===version.file)$('trackInfo').textContent+=beautyLabel(version);
+    if(t.file===version.polished)$('trackInfo').textContent+=beautyLabel(version);
     if(t.file===(version.refined||version.take+'.wav'))$('trackInfo').textContent+=' · 美化前';
   }
   $('trackInfo').title=$('trackInfo').textContent;
@@ -174,7 +175,7 @@ a.ontimeupdate=()=>{$('now').textContent=clock(a.currentTime);$('seek').value=a.
 $('seek').oninput=()=>{if(Number.isFinite(a.duration))a.currentTime=$('seek').value*a.duration/1000;updateSlider('seek')};
 function clearSong(){
   $('beautyDialog').close();
-  $('soulDialog').close();
+  ;
   if(version){
     $('beauty_amount').value=$('beauty_amount').defaultValue;
     updateSlider('beauty_amount');
@@ -196,7 +197,7 @@ function openProject(pid,vid){
       updateSlider(k);
     });
     select('beauty',version.beauty||'off');
-    restoreRefine(classicTake()?version.refine:null);
+    restoreRefine(classicTake()?version.refine:undefined);
     select('format',version.format);select('octave',version.octave??0);
     restorePerformer(version);
   }
@@ -308,6 +309,7 @@ window.addEventListener('beforeunload',e=>{
   if(recording||guideRecording||samples.some(s=>s.recorded)){e.preventDefault();e.returnValue=true}
 });
 function setBusy(b){
+  $('importVoice').disabled=b;
   busy=b;
   renderBeauty();
   all('.submit,#add,#record,.file button,.kindSelect,#name,#epochs,#method,#bankSelect,#newBank,#archiveBank,.changeBank').forEach(btn=>btn.disabled=b);
@@ -348,15 +350,13 @@ async function start(mode,parts=null){
     settings.source='tracks';parts.forEach(part=>form.append('files',part));
   }else{
     if(!project&&!input){$('songFile').click();return}
-    if(mode==='cover'||mode==='soul_preview'){
-      if(mode==='soul_preview'&&!isSoul())return toast('请先选择 SoulX 演绎。');
-      if(isSoul()&&soulProblem())return toast(soulProblem());
-      if(!settings.voice){location.hash='voices';return toast('先训练一个音色，或保存录音后用 SoulX 演绎。')}
-      Object.assign(settings,engineSettings());
-      if(mode==='soul_preview')settings.position=a.currentTime||0;
+    if(mode==='cover'){
+
+      if(!settings.voice){location.hash='voices';return toast('请先训练或导入音色。')}
+      settings.engine='rvc';
     }
     if(mode==='mix')Object.assign(settings,takeSettings(version));
-    if((mode==='cover'&&!isSoul())||(mode==='mix'&&classicTake()))settings.refine=refineSettings();
+    if(mode==='cover'||(mode==='mix'&&classicTake()))settings.refine=refineSettings();
     if(project){settings.project=project.id;settings.take=version?.take||'vocals'}
     else if(input.demo)settings.source='demo';
     else form.append('files',input.file);
@@ -375,7 +375,7 @@ async function poll(){
     if(!next){setBusy(false);$('progress').hidden=true;return}
     showJob(next);
     if(next.state==='running'){timer=setTimeout(poll,900);return}
-    await refresh(next.mode==='soul_preview'?undefined:next.voice);
+    await refresh(next.voice);
     if(next.profile){
       if(!savedBanks().some(v=>v.id===next.profile)){
         setBusy(false);$('progress').hidden=true;
@@ -394,14 +394,11 @@ async function poll(){
       if(bank?.last_import.job_id===next.id)clearSavedSamples();
     }
     if(next.state==='error'){
-      if(next.project&&next.mode!=='soul_preview')openProject(next.project);
+      if(next.project)openProject(next.project);
       return;
     }
     $('progress').hidden=true;
-    if(next.mode==='soul_preview'){
-      if(!next.preview)return toast('未收到小样，请重新试听。');
-      showSoulPreview(next);
-    }else if(next.voice){
+    if(next.voice){
       samples.filter(s=>!s.recorded).forEach(s=>URL.revokeObjectURL(s.url));samples=samples.filter(s=>s.recorded);drawSamples();$('name').value='';
       location.hash='studio';toast('新音色已选好，可以开始翻唱了。');
     }else{
@@ -418,11 +415,11 @@ $('cancel').onclick=async()=>{
 $('ingest').onclick=()=>start('ingest');$('train').onclick=()=>start('train');$('split').onclick=()=>start('split');$('cover').onclick=()=>start('cover');$('remix').onclick=()=>start('mix');
 $('exit').onclick=async()=>{
   if(recording||busy)return alert('请先结束录音或等待当前任务完成。');
-  if(!confirm('关闭本机服务？下次双击「启动拾音.cmd」即可重新打开。'))return;
+  if(!confirm('关闭本机服务？下次双击「拾音.app」即可重新打开。'))return;
   try{
-    await api('exit',null);a.pause();$('manual').close();$('soulDialog').close();
+    await api('exit',null);a.pause();$('manual').close();
     $('exit').disabled=true;setBusy(true);
     $('device').textContent='已停止';document.querySelector('.device b').style.background='#acabb5';
-    toast('工作室已停止。双击「启动拾音.cmd」可重新启动。',10000);
+    toast('工作室已停止。双击「拾音.app」可重新启动。',10000);
   }catch(e){alert(e.message)}
 };

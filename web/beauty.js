@@ -64,9 +64,10 @@ function releaseClips(){
 }
 auditionDialog.onclose=()=>{if(!auditionDialog.open)releaseClips()};
 $('auditionBtn').onclick=()=>auditionPair(false);
-async function auditionPair(refineOnly){
+$('savedCompare').onclick=()=>auditionPair(false,true);
+async function auditionPair(refineOnly,saved=false){
   if(!project||busy)return;
-  const refine=classicTake()&&value('refine')!=='off'?refineSettings():null;
+  const refine=!saved&&classicTake()&&value('refine')!=='off'?refineSettings():null;
   if(refineOnly&&!refine)return;
   a.pause();
   releaseClips();
@@ -75,9 +76,10 @@ async function auditionPair(refineOnly){
     beauty:refineOnly?'off':value('beauty'), beauty_amount:refineOnly?0:+$('beauty_amount').value
   };
   if(refine)request.refine=refine;
+  if(saved)request.saved_version=version.id;
   auditionController=new AbortController();
   const {signal}=auditionController, status=$('auditionStatus');
-  $('auditionTitle').textContent=refineOnly?'录音室精修试听':'人声美化试听';
+  $('auditionTitle').textContent=saved?'后期前后对比':refineOnly?'AI 调音试听':'人声美化试听';
   status.textContent=refine?'正在本机精修同一段人声，请稍候…':'正在本机准备同一段人声…';
   auditionDialog.showModal();
   let res;
@@ -95,16 +97,16 @@ async function auditionPair(refineOnly){
     const mid=Number(res.headers.get('X-Before-Bytes'));
     if(!(mid>44&&data.byteLength-mid>44))throw Error('试听音频不完整，请重试。');
     const start=Number(res.headers.get('X-Start-Seconds'));
-    const style=refineOnly?refinePresets[refine.preset].name:beautyStyles[request.beauty][0]+' '+request.beauty_amount+'%';
-    const dry=refineOnly?'精修前':refine?'仅精修':'美化前';
-    const wet=refineOnly?'精修后':refine?'再美化':'美化后';
+    const style=saved?'已保存':refineOnly?refinePresets[refine.preset].name:beautyStyles[request.beauty][0]+' '+request.beauty_amount+'%';
+    const dry=saved?'原始干声':refineOnly?'精修前':refine?'仅精修':'美化前';
+    const wet=saved?'后期人声':refineOnly?'精修后':refine?'再美化':'美化后';
     $('hearDry').textContent=dry;
     $('hearWet').textContent=wet+' · '+style;
     dryClip.setAttribute('aria-label',dry);
     wetClip.setAttribute('aria-label',wet);
     status.textContent=(version?.name||'原人声')+' · 从 '+clock(start)+' 开始，最长 12 秒';
     const note=refineOnly?'本次只听精修，不含人声美化。':refine?'两段都已按「'+refineName(refine)+'」精修。':'';
-    $('auditionHelp').textContent=note+'试听不会保存。关闭后点「'+(version?'重新混音':'混合原分轨')+'」可另存整首。';
+    $('auditionHelp').textContent=saved?'对比当前版本的干声和已保存的后期人声。试听时已匹配响度，不改变导出文件。':note+'试听不会保存。关闭后点「'+(version?'重新混音':'混合原分轨')+'」可另存整首。';
     dryClip.src=URL.createObjectURL(new Blob([data.slice(0,mid)],{type:'audio/wav'}));
     wetClip.src=URL.createObjectURL(new Blob([data.slice(mid)],{type:'audio/wav'}));
     showClip(wetClip);

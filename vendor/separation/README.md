@@ -1,6 +1,6 @@
 # 本机人声分离
 
-使用 [Kimberley Jensen 的人声模型](https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model)，下载 [Kijai 转换的 FP16 安全张量权重](https://huggingface.co/Kijai/MelBandRoFormer_comfy/tree/main)。本地的 `setup_separation.ps1` 只用于安装或修复。它会核验 SHA-256。日常使用无需联网。
+使用 [Kimberley Jensen 的人声模型](https://github.com/KimberleyJensen/Mel-Band-Roformer-Vocal-Model)，下载 [Kijai 转换的 FP16 安全张量权重](https://huggingface.co/Kijai/MelBandRoFormer_comfy/tree/main)。本地的 `.venv/bin/python download_mac.py separation/MelBandRoformer_fp16.safetensors` 只用于安装或修复。它会核验 SHA-256。日常使用无需联网。
 
 本目录的推理程序按 [Mel-Band RoFormer 论文](https://arxiv.org/abs/2310.01809)、[Phil Wang 的公开实现](https://github.com/lucidrains/BS-RoFormer) 和模型配置编写。LICENSE 对应上游的 MIT 代码许可。模型权重与音乐作品另有各自的权利归属。
 

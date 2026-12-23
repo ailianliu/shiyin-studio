@@ -1,4 +1,7 @@
-"""Offline, non-destructive note editing for classic 40 kHz RVC dry takes."""
+"""Offline, non-destructive note editing for classic 40 kHz RVC dry takes.
+
+Mac edition adds automatic pitch and level editing against the original vocal.
+"""
 from pathlib import Path
 import json
 import os
@@ -9,8 +12,8 @@ import soundfile as sf
 from scipy import ndimage
 from scipy.signal import resample_poly
 
-from vocal_levels import apply_levels
-from vocal_pitch import plan_pitch
+from vocal_levels import _apply, _frame_db, _inhales, _ride, apply_levels
+from vocal_pitch import plan_auto_pitch, plan_pitch
 from vocal_repair import LocalRepair
 from vocal_shift import shift_notes
 
@@ -82,11 +85,53 @@ def _peak_guard(x):
     return x
 
 
+def _auto_levels(data, reference, ref_rate, f0, guide, level, breath, core):
+    """Compare local accents in dB so different recording gains cancel out."""
+    if not level and not breath:
+        return data, dict(level_peak_db=0., breath_seconds=0.)
+    db = _frame_db(data, HOP)
+    ref_hop = ref_rate//100
+    ref_db = _frame_db(reference, ref_hop)
+    voiced = (f0 > 0) & (db > -76)
+    ref_voiced = (guide > 0) & (ref_db > -76)
+    peak = ndimage.maximum_filter1d(np.where(voiced, db, -140.), 201)
+    ref_peak = ndimage.maximum_filter1d(np.where(ref_voiced, ref_db, -140.), 201)
+    gain = np.zeros_like(db)
+    if level:
+        local = _ride(db, voiced, peak, level)
+        original = _ride(ref_db, ref_voiced, ref_peak, level)
+        # Keep most of a syllable's intentional accent. Even a very loud
+        # original cannot reverse the direction of the dry take's correction.
+        shared = np.clip(original, np.minimum(local, 0), np.maximum(local, 0))
+        paired = voiced & ref_voiced & (np.abs(f0-guide) < .06*guide)
+        support = ndimage.uniform_filter1d(paired.astype(float), 13, mode='constant')
+        gain = np.clip(1.15*(local - .8*shared), -4., 3.5) * paired * support
+    level_peak = round(float(np.max(np.abs(gain[core]))), 2)
+    seconds = 0.
+    if breath:
+        inhale = _inhales(data, HOP, db, voiced, peak)
+        shared = _inhales(reference, ref_hop, ref_db, ref_voiced, ref_peak)
+        # Never attenuate a syllable the other track still identifies as sung.
+        gap = ~ndimage.maximum_filter1d(ref_voiced, 9, mode='constant')
+        inhale *= gap * (1 - .6*shared)
+        gain -= inhale * min(5., .08*breath)
+        seconds = float(np.count_nonzero(inhale[core])) / 100
+    return _apply(data, HOP, gain), dict(level_peak_db=level_peak, breath_seconds=seconds)
+
+
 def _process(track, ref, output, settings, origin, progress, offset, predictor):
     f0, guide = _analyse(track,ref,offset,origin.get('octave',0),predictor,progress)
     progress(.48,'识别长音、滑音和短暂的异常跳音')
-    target, repairs = plan_pitch(f0,guide,**{k:settings[k] for k in ('tune','stability','vibrato','repair')})
+    automatic = settings['preset'] == 'auto'
+    controls = {k:settings[k] for k in ('tune','stability','vibrato','repair')}
+    extra = {}
+    if automatic:
+        target, repairs, protected, count = plan_auto_pitch(f0, guide, **controls)
+        extra = dict(detected_notes=count, protected_seconds=float(protected.sum())/100)
+    else:
+        target, repairs = plan_pitch(f0, guide, **controls)
     blocked = ndimage.maximum_filter1d(repairs,7,mode='constant')
+    avoid = blocked | protected if automatic else blocked
     retry = LocalRepair(origin,predictor)
     tuned = accepted = skipped = 0
     breath, level_peak = 0., 0.
@@ -100,9 +145,11 @@ def _process(track, ref, output, settings, origin, progress, offset, predictor):
             # Never splice across a block join. Regions outside the core
             # contribute context only to the gain detector.
             intervals = np.flatnonzero(np.diff(np.r_[False,repairs[a:b],False])).reshape(-1,2)
+            if automatic or len(intervals):
+                reference = _read(ref,left+offset,right+offset)
             if len(intervals):
                 progress(.5+.48*a/len(f0),'核对可疑跳音，尝试用原版音色局部换声')
-                source16 = _to16(_read(ref,left+offset,right+offset),ref.samplerate)
+                source16 = _to16(reference,ref.samplerate)
                 for lo,hi in intervals:
                     done = False
                     if lo>=3 and hi<=b-a-3:
@@ -114,10 +161,14 @@ def _process(track, ref, output, settings, origin, progress, offset, predictor):
                             print('跳过无法验证的局部换声',type(exc).__name__,file=sys.stderr)
                     accepted += int(done)
                     skipped += int(not done)
-            clean, edited = shift_notes(data[central],RATE,f0[a:b],target[a:b],blocked[a:b])
+            clean, edited = shift_notes(data[central],RATE,f0[a:b],target[a:b],avoid[a:b])
             data[central] = clean
             tuned += int(np.count_nonzero(edited))
-            audio, stats = apply_levels(data,RATE,f0[ctx],settings['level'],settings['breath'],core)
+            if automatic:
+                audio, stats = _auto_levels(data,reference,ref.samplerate,f0[ctx],guide[ctx],
+                                            settings['level'],settings['breath'],core)
+            else:
+                audio, stats = apply_levels(data,RATE,f0[ctx],settings['level'],settings['breath'],core)
             level_peak = max(level_peak,stats['level_peak_db'])
             breath += stats['breath_seconds']
             chunk = _peak_guard(audio)[central][:len(track)-a*HOP]
@@ -129,7 +180,7 @@ def _process(track, ref, output, settings, origin, progress, offset, predictor):
             raise ValueError('精修长度不匹配，已停止混音。')
     progress(1.,'录音室精修完成')
     return dict(tuned_seconds=tuned/100, repaired_count=accepted, rerendered_count=accepted,
-                skipped_count=skipped, breath_seconds=round(breath,2), level_peak_db=level_peak)
+                skipped_count=skipped, breath_seconds=round(breath,2), level_peak_db=level_peak, **extra)
 
 
 def render(source, reference, output, settings, origin, progress=lambda *_:None, offset=0):

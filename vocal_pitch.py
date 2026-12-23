@@ -1,4 +1,7 @@
-"""Conservative edits to 100 Hz monophonic F0 tracks, independent of rendering."""
+"""Conservative edits to 100 Hz monophonic F0 tracks, independent of rendering.
+
+Mac edition adds a reference-aware automatic mode.
+"""
 from numbers import Integral
 
 import numpy as np
@@ -20,7 +23,7 @@ def _ease(x, lo, hi):
     return u*u*(3 - 2*u)
 
 
-def _repair(pitch, reference, mask):
+def _repair(pitch, reference, mask, *, require_guide=False):
     """Only bridge brief, isolated jumps which return to the same held note."""
     jumps = np.flatnonzero(np.abs(np.diff(pitch)) > 180) + 1
     for a, b in zip(jumps[:-1], jumps[1:]):
@@ -45,7 +48,7 @@ def _repair(pitch, reference, mask):
                 continue
             # Recover the original singer's modulation, matched at both edges.
             bridge += reference[a:b] - ((1-u)*reference[a-1] + u*reference[b])
-        elif b-a > 4 or np.max(np.abs(np.abs(jump) - 1200)) > 65:
+        elif require_guide or b-a > 4 or np.max(np.abs(np.abs(jump) - 1200)) > 65:
             # Without a guide, only a very short octave spike is convincing.
             continue
         pitch[a:b] = bridge
@@ -111,12 +114,7 @@ def _pull(center, guide, tuning):
     return confidence * np.clip(goal-center, -40, 40)
 
 
-def plan_pitch(f0, reference=None, tune=35, stability=40, vibrato=90, repair=True):
-    """Return target Hz and a mask for localized re-rendering, one frame per 10 ms.
-
-    The optional, time-aligned reference must already include any octave shift.
-    Strengths are percentages. Vibrato controls protection (100 preserves it).
-    """
+def _prepare(f0, reference, tune, stability, vibrato, repair, *, require_guide=False):
     for value in (tune, stability, vibrato):
         if isinstance(value, bool) or not isinstance(value, Integral) or not 0 <= value <= 100:
             raise ValueError("修音参数应为 0 到 100 之间的整数。")
@@ -130,8 +128,18 @@ def plan_pitch(f0, reference=None, tune=35, stability=40, vibrato=90, repair=Tru
     target = np.array(f0, dtype=dtype, copy=True)
     repairs = np.zeros(len(pitch), dtype=bool)
     if repair:
-        _repair(pitch, guide, repairs)
+        _repair(pitch, guide, repairs, require_guide=require_guide)
         target[repairs] = 440*np.exp2(pitch[repairs]/1200)
+    return pitch, guide, target, repairs
+
+
+def plan_pitch(f0, reference=None, tune=35, stability=40, vibrato=90, repair=True):
+    """Return target Hz and a mask for localized re-rendering, one frame per 10 ms.
+
+    The optional, time-aligned reference must already include any octave shift.
+    Strengths are percentages. Vibrato controls protection (100 preserves it).
+    """
+    pitch, guide, target, repairs = _prepare(f0, reference, tune, stability, vibrato, repair)
     if not tune and not stability and vibrato == 100:
         return target, repairs
 
@@ -146,3 +154,55 @@ def plan_pitch(f0, reference=None, tune=35, stability=40, vibrato=90, repair=Tru
         cents = weight * np.clip(pull + drift + soften, -40, 40)
         target[part] *= np.exp2(cents/1200)
     return target, repairs
+
+
+def plan_auto_pitch(f0, reference, tune=45, stability=40, vibrato=98, repair=True):
+    """Use agreement between the two RMVPE tracks to gate individual note edits.
+
+    Return a separate protection mask so the pitch shifter cannot extend its
+    overlap windows into a dropout, attack or ornament. Re-singing requires a
+    reliable reference even for a two-frame octave jump.
+    """
+    pitch, guide, target, repairs = _prepare(
+        f0, reference, tune, stability, vibrato, repair, require_guide=True)
+    notes = list(_holds(pitch, guide))
+    tuning = _tuning([note for note in notes if note[-1] is not None])
+    protected = np.isfinite(pitch)
+    for part, contour, weight, center, ref in notes:
+        if ref is None:
+            continue
+        # Reject isolated tracking errors and taper edits on both sides. A
+        # guide gap is never filled in the actual pitch being rendered.
+        raw = pitch[part]
+        original = guide[part]
+        good = np.isfinite(original) & (np.abs(original - raw) < 85) & ~repairs[part]
+        if good.sum() < 12:
+            continue
+        safe = ndimage.minimum_filter1d(good, 7, mode='constant')
+        support = ndimage.uniform_filter1d(good.astype(float), 15, mode='constant')
+        positions = np.flatnonzero(good)
+        aligned = np.interp(np.arange(len(raw)), positions, original[good])
+        smooth = ndimage.gaussian_filter1d(aligned, 8., mode='nearest')
+        span = ndimage.maximum_filter1d(smooth, 35) - ndimage.minimum_filter1d(smooth, 35)
+        confidence = (weight * safe * _ease(support, .65, 1.) *
+                      _ease(len(raw), 18, 42) * (1 - _ease(span, 18, 42)) *
+                      (1 - _ease(abs(center-ref), 45, 70)))
+        protected[part] = confidence < .05
+
+        # Leave a dead band at an already good centre. A reliable larger
+        # mismatch warrants more correction, with a 40-cent hard limit.
+        pull = _pull(center, ref, tuning)
+        strength = _ease(abs(pull), 3, 11) * (.85 + .35*_ease(abs(center-ref), 6, 28))
+        correction = pull * min(1., strength * tune/100)
+        # Keep expressive drift shared with the guide. Only reduce excess
+        # drift in the take, never impose motion on a straight note.
+        drift = ndimage.gaussian_filter1d(contour, 8.) - center
+        shared = ndimage.gaussian_filter1d(smooth, 8.) - ref
+        excess = drift - np.clip(shared, np.minimum(drift, 0), np.maximum(drift, 0))
+        correction -= stability/100 * _ease(len(raw), 30, 65) * excess
+        correction += .45*(1-vibrato/100) * (contour - raw)
+        cents = np.where(protected[part], 0., confidence * np.clip(correction, -40, 40))
+        target[part] *= np.exp2(cents/1200)
+
+    protected &= ~repairs
+    return target, repairs, protected, len(notes)

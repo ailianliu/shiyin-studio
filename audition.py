@@ -119,3 +119,36 @@ def render_pair(source, position, beauty, amount, *, refine=None, origin=None):
             samples[:n] *= fade
             samples[-n:] *= fade[::-1]
     return _wav(raw), _wav(processed), round(start/rate,3)
+
+
+def saved_pair(dry, final, position):
+    """A/B the actual saved vocal, including all processing, level-matched without re-inference."""
+    from mixing import _gain
+    with sf.SoundFile(dry) as source, sf.SoundFile(final) as after:
+        if source.samplerate != 40000 or source.channels != 1 or after.samplerate not in (40000,RATE):
+            raise ValueError('音轨格式异常。')
+        start = _start(source,position) / source.samplerate
+        def clip(stream):
+            hz=stream.samplerate
+            first=max(0, int(start*100)-10)
+            stream.seek(min(len(stream),first*(hz//100)))
+            offset=round((start-first/100)*RATE)
+            data=stream.read((SECONDS+1)*hz,dtype='float32',always_2d=True)
+            return _stereo(data,hz)[offset:offset+SECONDS*RATE].copy()
+        a,b=clip(source),clip(after)
+    n=min(len(a),len(b))
+    a,b=a[:n],b[:n]
+    if n<128 or any(not np.isfinite(v).all() or np.max(np.abs(v))<.0002 for v in (a,b)):
+        raise ValueError('这段没有明显人声，请移到有人唱歌的位置。')
+    # Match K-weighted, gated loudness for audition only. Preserve the export.
+    ga,gb=(_gain([v],-48,0) for v in (a,b))
+    norm=max(ga,gb)
+    a*=ga/norm
+    b*=gb/norm
+    gain=.94/max(1.,float(abs(a).max()),float(abs(b).max()))
+    fade=np.linspace(0,1,min(n//2,440),dtype='float32')[:,None]
+    for x in (a,b):
+        x*=gain
+        x[:len(fade)]*=fade
+        x[-len(fade):]*=fade[::-1]
+    return _wav(a),_wav(b),round(start,3)

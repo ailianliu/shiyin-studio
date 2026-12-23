@@ -1,12 +1,14 @@
 'use strict';
 
 const refinePresets={
-  off:{tip:'想让长音更稳、轻重更匀，可以先试「唱片级精修」。'},
-  natural:{name:'自然演唱',tip:'轻调音准和力度，尽量保留原来的起伏。',
+  auto:{name:'AI 自动',tip:'对照原唱逐音修正，保留滑音和颤音。',
+    tune:45,stability:40,vibrato:98,level:35,breath:22,repair:true},
+  off:{tip:'关闭音准和力度调整，仍可单独美化人声。'},
+  natural:{name:'轻修',tip:'轻调音准和力度，尽量保留原来的起伏。',
     tune:20,stability:25,vibrato:100,level:25,breath:15,repair:true},
-  studio:{name:'唱片级精修',tip:'稳住长音，平衡轻重，保留自然颤音。',
+  studio:{name:'录音室',tip:'稳住长音，平衡轻重，保留自然颤音。',
     tune:35,stability:40,vibrato:90,level:45,breath:30,repair:true},
-  strong:{name:'极致精修',tip:'修音更明显，可能会损失一些自然感。',
+  strong:{name:'加强',tip:'修音更明显，可能会损失一些自然感。',
     tune:65,stability:70,vibrato:80,level:60,breath:45,repair:true}
 };
 const refineLevels=['tune','stability','vibrato','level','breath'];
@@ -32,6 +34,8 @@ function refineLabel(v){
 function showRefineStats(v){
   const report=v?.refined&&v.refine_report;
   const stats=[];
+  if(report?.detected_notes>0)stats.push('识别 '+report.detected_notes+' 个稳定音段');
+  if(report?.detected_notes>0&&!report.tuned_seconds&&!report.rerendered_count)stats.push('音高保留原样');
   if(report?.tuned_seconds>0)stats.push('修音 '+report.tuned_seconds+' 秒');
   if(report?.rerendered_count>0)stats.push('局部换声修复 '+report.rerendered_count+' 处');
   if(report?.level_peak_db>0)stats.push('力度最多调整 '+report.level_peak_db+' dB');
@@ -46,8 +50,8 @@ function expandRefine(open){
   $('refineAdvanced').hidden=!open;
 }
 function renderRefine(){
-  const eligible=classicTake(),soul=isSoul(),preset=value('refine'),off=preset==='off';
-  $('refineBox').hidden=soul&&!eligible;
+  const eligible=classicTake(),preset=value('refine'),off=preset==='off';
+
   $('refineTip').textContent=refinePresets[preset].tip;
   $('refineToggle').hidden=off;
   if(off)expandRefine(false);
@@ -55,13 +59,13 @@ function renderRefine(){
   $('refineCompare').hidden=!eligible;
   $('refineCompare').disabled=busy||off;
   $('refineCompare').title=busy?'请等当前任务完成后再试听':off?'请先选择精修档位':'从当前进度听约 12 秒，开头自动跳过前奏';
-  const scope=soul&&eligible?'精修仅用于当前经典版本的重新混音。SoulX 演绎不加精修。':
-    off?'':!eligible?'生成经典翻唱后，可对比精修前后的同一句。':
+  const scope=
+    off?'':!eligible?'生成翻唱后可对比后期前后的同一句。':
     busy?'当前任务完成后可对比试听。':'';
   $('refineScope').hidden=!scope;
   $('refineScope').textContent=scope;
 }
-function restoreRefine(settings,collapse=true){
+function restoreRefine(settings={preset:'auto'},collapse=true){
   const preset=refinePresets[settings?.preset]?.name?settings.preset:'off';
   const defaults=refinePresets[preset==='off'?'studio':preset];
   select('refine',preset);

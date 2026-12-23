@@ -6,7 +6,7 @@ import time
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parent
-DATA = ROOT / "data"
+DATA = Path(os.environ.get("SHIYIN_DATA_DIR", ROOT / "data")).expanduser().resolve()
 PROJECTS, VOICES, JOBS = (DATA / name for name in ("projects", "voices", "jobs"))
 for folder in [PROJECTS, VOICES, JOBS]:
     folder.mkdir(parents=True, exist_ok=True)

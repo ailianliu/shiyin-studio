@@ -13,5 +13,5 @@
 - 建议使用 8 到 20 秒清晰独唱。说话录音也能用，歌唱与说话差异可能降低分数。纯乐器和底噪也可能产生数值，请手动确认参考音频有人声。
 - WAV 先合并为单声道并重采样至 16 kHz。自动略过明显停顿，保留活动部分附近的 100 毫秒。长录音按最长 20 秒分段，均匀抽取最多 6 段，每段至少要有 1 秒有效声音。对片段向量先归一化再取平均，最后再次归一化。
 - `similarity.embedding(path)` 返回 192 维单位向量，`similarity.score(left, right)` 返回余弦相似度。特征提取使用 80 维 Kaldi 风格对数梅尔滤波器组和均值归一化。
-- 推理代码按 [FunASR CAM++](https://github.com/modelscope/FunASR/tree/main/funasr/models/campplus) 与 3D-Speaker 的模型结构改写。上游模型代码标注的 MIT 许可见 LICENSE。[公开权重](https://huggingface.co/funasr/campplus/blob/0817bacbf3f87a85962e3b7bbe231ff3c606f404/campplus_cn_common.bin) 的模型页标注 [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)。仅在需要修复模型时运行根目录的 `setup_similarity.ps1` 联网下载。脚本与本地加载器均核对 SHA-256。
-- 根目录执行 `.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p test_similarity.py -v` 可用合成示例进行离线复测。
+- 推理代码按 [FunASR CAM++](https://github.com/modelscope/FunASR/tree/main/funasr/models/campplus) 与 3D-Speaker 的模型结构改写。上游模型代码标注的 MIT 许可见 LICENSE。[公开权重](https://huggingface.co/funasr/campplus/blob/0817bacbf3f87a85962e3b7bbe231ff3c606f404/campplus_cn_common.bin) 的模型页标注 [Apache 2.0](https://www.apache.org/licenses/LICENSE-2.0)。仅在需要修复模型时运行根目录的 `.venv/bin/python download_mac.py similarity/campplus_cn_common.bin` 联网下载。脚本与本地加载器均核对 SHA-256。
+- 根目录执行 `.venv/bin/python -m unittest discover -s tests -p test_similarity.py -v` 可用合成示例进行离线复测。

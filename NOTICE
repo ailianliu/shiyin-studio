@@ -3,3 +3,8 @@ Copyright 2026 ailianliu
 
 This product includes third-party software. See THIRD_PARTY.md and the
 license and attribution notices under vendor/ for the respective terms.
+
+Mac adaptation of ailianliu/shiyin-studio, revision 79b734a, December 2026.
+Changes include MPS training and inference, adaptive pitch correction,
+loudness-matched comparison, portable voice import and export, and the launcher.
+No third-party weights are bundled in the source archive.

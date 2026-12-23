@@ -1,6 +1,6 @@
-r"""Offline CUDA smoke test for incremental training, using only synthetic audio.
+r"""Offline incremental training check for MPS, CPU and CUDA, using synthetic audio.
 
-Run from the project root with .\engine\python.exe -X utf8 tests\continue_check.py.
+Run from the project root with python -m tests.continue_check.
 The checkpoints, cache, exported models and render live in a temporary folder.
 """
 from pathlib import Path
@@ -31,11 +31,12 @@ def check_checkpoint(path, stats):
         opt = saved[name]
         assert opt['state']
         lr = opt['param_groups'][0]['lr']
-        assert abs(lr - 1.e-4 * .999875**stats['total_epochs']) < 1.e-12
+        assert abs(lr - voice.FINETUNE_LR * .999875**stats['total_epochs']) < 1.e-12
         for state in opt['state'].values():
             assert state['step'].item() == stats['total_steps']
             assert state['exp_avg'].shape == state['exp_avg_sq'].shape
-    return (saved['generator']['emb_g.weight'], saved['random_state'], saved['cuda_rng'])
+    rng = {'mps':'mps_rng', 'cuda':'cuda_rng', 'cpu':'torch_rng'}[voice.DEVICE]
+    return (saved['generator']['emb_g.weight'], saved['random_state'], saved[rng])
 
 
 def run(root):
