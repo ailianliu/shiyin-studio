@@ -26,17 +26,18 @@ const date=n=>new Date(n*1000).toLocaleString('zh-CN',{month:'2-digit',day:'2-di
 const a=$('audio');
 let data={voices:[],projects:[]}, project=null, input=null, version=null, songUrl='', tracks=[], samples=[];
 let busy=false, job=null, timer, toastTimer, recorder, capture, recording=false;
+let keyVoice='', pendingKey=null;
 const DEMO='晴窗 · 合成试音';
 function toast(text,ms=3500){
   clearTimeout(toastTimer); $('toast').hidden=false;$('toast').textContent=text;
   toastTimer=setTimeout(()=>$('toast').hidden=true,ms);
 }
 function route(){
-  const section=location.hash==='#voices/compare'?'voices':location.hash.slice(1);
+  const section=['#voices/compare','#voices/plan'].includes(location.hash)?'voices':location.hash.slice(1);
   const page=['voices','library'].includes(section)?section:'studio';
   all('.page').forEach(p=>p.hidden=p.id!==page);
   all('nav a').forEach(el=>el.classList.toggle('active',el.hash==='#'+page));
-  if(page!=='studio'){a.pause();$('beautyDialog').close();$('soulDialog').close()}
+  if(page!=='studio'){a.pause();$('beautyDialog').close()}
   if(page!=='voices') all('#voices audio').forEach(el=>el.pause());
   window.scrollTo(0,0);
 }
@@ -52,27 +53,28 @@ function updateSlider(id){
   if(id!=='seek') document.querySelector('output[for="'+id+'"]').textContent=
     id.endsWith('_db')?signed+' dB':id==='delay_ms'?signed+' ms':v+'%';
 }
-controls.forEach(id=>{$(id).oninput=()=>updateSlider(id);updateSlider(id)});
+controls.forEach(id=>{$(id).oninput=()=>{updateSlider(id);renderPersonal()};updateSlider(id)});
 function select(id,val){
   all('#'+id+' button').forEach(b=>{
     const picked=b.dataset.val===String(val);
     b.classList.toggle('sel',picked);
     b.setAttribute('aria-pressed',String(picked));
   });
-  if(id==='beauty')renderBeauty();
-  if(id==='performance')renderPerformance();
+  if(id==='beauty'){renderBeauty();renderPersonal()}
+  if(id==='keyMode'&&val==='auto'&&keyMode(version)==='auto')$('semitones').value=version.semitones;
+  if(id==='duet'||id==='keyMode'||id==='octave')renderActions();
 }
 function value(id){return document.querySelector('#'+id+' .sel').dataset.val}
 all('.segments button[data-val]').forEach(b=>b.onclick=()=>select(b.parentNode.id,b.dataset.val));
 $('reset').onclick=()=>{
-  for(const id of controls.slice(1)){$(id).value=$(id).defaultValue;updateSlider(id)}
-  select('format','wav');select('beauty','natural');
-  restoreRefine();
-  if(isSoul())restorePerformance();
+  $('delay_ms').value=0;updateSlider('delay_ms');select('format','wav');
+  applyPersonal();
 };
 async function api(path,body){
   let res;
-  try {res=await fetch('/api/'+path,body===undefined?{}:{method:'POST',headers:{'X-Studio':'local'},body})}
+  const headers={'X-Studio':'local'};
+  if(typeof body==='string')headers['Content-Type']='application/json';
+  try {res=await fetch('/api/'+path,body===undefined?{}:{method:'POST',headers,body})}
   catch {throw Error('无法连接工作室，请检查本机服务是否运行。')}
   if(!res.ok){const json=await res.json().catch(()=>({}));throw Error(typeof json.detail==='string'?json.detail:'操作失败，请检查文件或重新启动工作室。')}
   return res.json();
@@ -80,12 +82,33 @@ async function api(path,body){
 document.querySelector('.voiceChoice').onclick=e=>{
   if(e.target!==$('voice')&&!$('voice').disabled){if($('voice').showPicker) $('voice').showPicker();else $('voice').focus()}
 };
+function describePerformer(historical=false){
+  const el=$('voice'),v=data.voices.find(item=>item.id===el.value);
+  el.title=el.selectedOptions[0]?.text||'';
+  $('voiceDesc').textContent=!v?'请先录音并训练音色':v.demo?'内置示例 · 训练后可换成自己的声音':
+    (v.number?'当前 V'+v.number:'独立音色')+' · '+clock(v.duration)+' 素材 · 累计 '+v.epochs+' 轮';
+  syncPersonal(v,historical);
+  if(keyVoice!==el.value){
+    keyVoice=el.value;
+    if(!project&&!historical)restoreKey();
+  }
+}
+function renderPerformer(prefer,historical=false){
+  const el=$('voice'),options=data.voices.filter(v=>!v.schema||v.current);
+  const choice=options.find(v=>v.id===prefer)||options.find(v=>v.id===el.value)||options.find(v=>!v.demo);
+  el.replaceChildren(...options.map(v=>new Option(v.name+(v.number?' · V'+v.number:''),v.id)));
+  if(!options.length)el.add(new Option('暂无可用音色',''));
+  else if(choice)el.value=choice.id;
+  el.disabled=!options.length;
+  describePerformer(historical);
+}
+$('voice').onchange=()=>describePerformer();
 function renderVoices(prefer){
   renderPerformer(prefer);
   $('voiceList').innerHTML=data.voices.filter(v=>!v.schema).map(v=>`<div class="item"><span class="avatar">${icon('wave')}</span>
     <div class="itemtext"><strong>${esc(v.name)}</strong><small>${v.demo?'内置示例':date(v.updated)} · ${clock(v.duration)} · ${v.epochs} 轮</small></div>
     <button class="secondary use" data-id="${v.id}">使用</button>${v.demo?'':archiveBtn(v.id)}</div>`).join('')||'<p class="note">训练好的音色会出现在这里。</p>';
-  all('.use').forEach(b=>b.onclick=()=>{switchEngine('rvc',b.dataset.id);location.hash='studio'});
+  all('.use').forEach(b=>b.onclick=()=>{renderPerformer(b.dataset.id);location.hash='studio'});
   all('#voiceList .archive').forEach(b=>b.onclick=()=>archive('voice',b.dataset.id));
 }
 function archiveBtn(id){return '<button class="icon archive" title="移到本地归档" aria-label="归档" data-id="'+id+'">'+icon('archive')+'</button>'}
@@ -94,10 +117,22 @@ async function archive(kind,key){
   if(project?.id===key) clearSong();
   try {await api('archive/'+kind+'/'+key,null);await refresh();toast('已归档')}catch(e){toast(e.message)}
 }
+function keyMode(v){return ['auto','manual'].includes(v?.key_mode)?v.key_mode:'off'}
+function keyLabel(n){return n?(n>0?'升':'降')+' '+Math.abs(n)+' 个半音':'原调'}
+function keyResult(v){
+  return keyMode(v)==='off'?'':(v.key_mode==='auto'?'自动选调':'手动变调')+' · '+keyLabel(v.semitones);
+}
+function versionName(v){
+  const pitch=keyResult(v)||(v.octave===-1?'低八度':v.octave===1?'高八度':'');
+  const name=(v.name||'翻唱')+(classicTake(v)&&pitch?' · '+pitch:'');
+  if(isDuet(v))return '只换男声 · '+name;
+  if(!v.take||v.take==='vocals'||classicTake(v))return name;
+  return name.replace(/ · [^·]+$/,'')+' · 旧版翻唱';
+}
 function renderProjects(){
   const rows=data.projects.filter(p=>p.name.toLowerCase().includes($('search').value.toLowerCase()));
   $('projects').innerHTML=rows.map(p=>`<div class="item"><div class="avatar"></div>
-  <div class="itemtext"><strong>${esc(p.name)}</strong><small>${date(p.updated)} · ${clock(p.duration)} · ${p.versions.length?p.versions.length+' 个混音版本 · '+esc(p.versions[0].name+performanceLabel(p.versions[0])+refineLabel(p.versions[0])+beautyLabel(p.versions[0])):'已分轨'}</small></div>
+  <div class="itemtext"><strong>${esc(p.name)}</strong><small>${date(p.updated)} · ${clock(p.duration)} · ${p.versions.length?p.versions.length+' 个混音版本 · '+esc(versionName(p.versions[0])+refineLabel(p.versions[0])+beautyLabel(p.versions[0])):'已分轨'}</small></div>
   <button class="secondary open" data-id="${p.id}">打开</button>${archiveBtn(p.id)}</div>`).join('')||'<p class="note">暂无匹配的作品。</p>';
   all('.open').forEach(b=>b.onclick=()=>openProject(b.dataset.id));
   all('#projects .archive').forEach(b=>b.onclick=()=>archive('project',b.dataset.id));
@@ -108,13 +143,63 @@ async function refresh(prefer){
   const gpu=data.device.replace('NVIDIA GeForce ','').split(' Laptop')[0].split(',')[0];
   $('device').textContent='本机运行 · '+gpu;
   $('hardware').textContent='运行设备　'+data.device.replace(', ',' · ') + (data.device.includes(',')?' MiB':'')+'。仅监听本机地址，不使用外部 API。';
-  renderVoices(prefer);renderProjects();
+  renderVoices(prefer);renderProjects();renderActions();
+}
+function isDuet(v=version){return v?.duet==='male'}
+function duetIssue(){
+  if(!data.duet)return '要使用「只换男声」，请先保存录音，再从「使用帮助」关闭本机服务，重新启动拾音。';
+  return data.duet.ready?'':'请运行 setup_duet.ps1 安装男女声分离模型，完成后刷新页面。';
+}
+function restoreKey(v){
+  let mode=keyMode(v);
+  if(!v&&keyVoice&&data.key_shift===true){
+    try{if(localStorage.getItem('studio.autoKey.'+keyVoice)==='1')mode='auto'}catch{}
+  }
+  $('semitones').value=v?.semitones??0;
+  select('octave',v?.octave??0);
+  select('keyMode',mode);
+}
+function renderKey(male){
+  const mode=value('keyMode'),legacy=mode==='off',manual=mode==='manual';
+  const slider=$('semitones'),shift=+slider.value;
+  all('#keyMode button').forEach(b=>b.disabled=busy||b.dataset.val!=='off'&&data.key_shift!==true);
+  all('#octave button').forEach(b=>b.disabled=busy||!legacy);
+  $('octaveRow').hidden=!legacy;
+  $('keyAdjust').hidden=!manual;
+  slider.disabled=busy||!manual||data.key_shift!==true;
+  slider.style.setProperty('--pct',100*(shift-slider.min)/(slider.max-slider.min)+'%');
+  $('keyValue').textContent=keyLabel(shift);
+  slider.setAttribute('aria-valuetext',keyLabel(shift));
+  const saved=mode==='auto'&&keyMode(version)==='auto';
+  const intro=manual?'':saved?'本版自动选调 · '+keyLabel(version.semitones)+'。':'生成时按清唱音域和歌曲旋律选调。';
+  const scope=male?'男声、女声和伴奏':'人声和伴奏';
+  $('keyTip').textContent=data.key_shift!==true?'要整曲变调，请先保存录音，再从「使用帮助」关闭本机服务并重启拾音。':
+    legacy?'八度只改变换声部分，伴奏不变。':intro+scope+'一起变调，速度不变。';
+  return !!project&&(mode!==keyMode(version)||(manual&&shift!==version?.semitones)||
+    (legacy&&+value('octave')!==(version?.octave??0)));
+}
+$('semitones').oninput=renderActions;
+function renderActions(){
+  renderRefine();
+  const male=value('duet')==='male',issue=duetIssue();
+  const keyChanged=renderKey(male);
+  all('#duet button').forEach(b=>b.disabled=busy||!!issue&&b.dataset.val==='male');
+  $('cover').disabled=busy||male&&!!issue||value('keyMode')!=='off'&&data.key_shift!==true;
+  $('pitchLabel').textContent=male?'男声音高':'人声音高';
+  $('duetTip').hidden=!issue&&!male;
+  $('duetTip').textContent=issue||(male?'保留原女声的音色，修音、美化和人声音量等只作用于新男声。合唱时可能串音。':'');
+  const changed=project&&male!==isDuet();
+  $('hint').textContent=keyChanged?'点「生成翻唱」应用新音高，试听和重混沿用当前版本':
+    changed?'点「生成翻唱」更改换声范围，试听和重混仍用'+(isDuet()?'新男声':'原有的人声'):
+    classicTake()?'调整修音或美化后，点「重新混音」另存新版本':
+    version?'只调美化或混音，点「重新混音」另存新版本':
+    project?'美化试听使用原人声，点「生成翻唱」替换音色':'音频与模型仅保存在本机';
 }
 function setPlayer(){
   const has=!!(input||project);
   $('empty').hidden=has;$('loaded').hidden=!has;$('timing').hidden=!project;
   $('split').hidden=!!project;$('remix').hidden=!project;
-  renderEngineActions();
+  renderActions();
   $('remix').innerHTML=icon('mix')+(version?'重新混音':'混合原分轨');
   renderBeauty();
   showRefineStats(version);
@@ -122,16 +207,26 @@ function setPlayer(){
   $('title').textContent=project?.name||input.name;
   $('version').hidden=!project?.versions.length;
   if(project){
-    $('version').replaceChildren(...project.versions.map((v,i)=>new Option('版本 '+(project.versions.length-i)+' · '+v.name+performanceLabel(v)+refineLabel(v)+beautyLabel(v)+' · '+v.format.toUpperCase(),v.id)));
+    $('version').replaceChildren(...project.versions.map((v,i)=>new Option('版本 '+(project.versions.length-i)+' · '+versionName(v)+refineLabel(v)+beautyLabel(v)+' · '+v.format.toUpperCase(),v.id)));
     if(version)$('version').value=version.id;
-    $('version').title=version?.reference_name?'参考录音 · '+version.reference_name:$('version').selectedOptions[0]?.text||'';
+    $('version').title=$('version').selectedOptions[0]?.text||'';
     tracks=[];
     const add=(label,file)=>tracks.push({label,file,url:'/audio/'+project.id+'/'+file});
     if(version)add('成品',version.file);
     if(!project.imported)add('原曲','song.wav');
-    add('原人声','vocals.wav'); add('伴奏','music.wav');
-    if(version&&version.take!=='vocals')add('新歌声',version.take+'.wav');
-    if(version?.refined)add('精修后',version.refined);
+    add('原人声','vocals.wav');
+    if(isDuet()){
+      add('原男声','male-'+version.take+'.wav');
+      add('原女声','female-'+version.take+'.wav');
+    }
+    const shifted=keyMode(version)!=='off'&&version.semitones;
+    add(keyMode(version)!=='off'?'原伴奏':'伴奏','music.wav');
+    if(shifted){
+      add('变调伴奏','music-'+version.take+'.wav');
+      if(isDuet())add('变调女声','partner-'+version.take+'.wav');
+    }
+    if(version&&version.take!=='vocals')add(isDuet()?'新男声':'新歌声',version.take+'.wav');
+    if(version?.refined)add('修音后',version.refined);
     if(version?.polished)add('美化后',version.polished);
     if(!version&&!project.imported)tracks.push(tracks.shift());
   }else tracks=[{label:'原曲',url:input.url}];
@@ -147,10 +242,11 @@ function setTrack(i,keep){
     $('length').textContent=clock(a.duration);
     if(playing)play();
   };
-  $('trackInfo').textContent=project?(t.label+' · '+t.file.split('.').pop().toUpperCase()+(t.label==='成品'?' · '+version.name+performanceLabel(version):''))
+  $('trackInfo').textContent=project?(t.label+' · '+t.file.split('.').pop().toUpperCase()+(t.label==='成品'?' · '+versionName(version):''))
     :(input.demo?'原创合成试音 · 电子音色，无真人录音':'已在本机载入 · 生成时自动分离人声和伴奏');
+  if(isDuet()&&[version.refined,version.polished].includes(t.file))$('trackInfo').textContent+=' · 新男声';
   if(version?.refined){
-    if(t.file===version.take+'.wav')$('trackInfo').textContent+=' · 精修前';
+    if(t.file===version.take+'.wav')$('trackInfo').textContent+=' · 修音前';
     if([version.refined,version.polished,version.file].includes(t.file))$('trackInfo').textContent+=refineLabel(version);
   }
   if(version?.polished){
@@ -172,39 +268,37 @@ $('play').onclick=()=>a.paused?play():a.pause();
 a.onplay=a.onpause=()=>{$('play').innerHTML=icon(a.paused?'play':'pause');$('play').setAttribute('aria-label',a.paused?'播放':'暂停')};
 a.ontimeupdate=()=>{$('now').textContent=clock(a.currentTime);$('seek').value=a.duration?a.currentTime/a.duration*1000:0;updateSlider('seek')};
 $('seek').oninput=()=>{if(Number.isFinite(a.duration))a.currentTime=$('seek').value*a.duration/1000;updateSlider('seek')};
-function clearSong(){
+function clearSong(keepSettings=false){
   $('beautyDialog').close();
-  $('soulDialog').close();
-  if(version){
-    $('beauty_amount').value=$('beauty_amount').defaultValue;
-    updateSlider('beauty_amount');
-    select('beauty','natural');
-    restoreRefine();
-  }
+  // Preserve tweaks made before choosing a file or while splitting the same song.
+  const reset=(project||input)&&!keepSettings;
   a.pause();a.removeAttribute('src');a.load();if(songUrl)URL.revokeObjectURL(songUrl);
-  songUrl='';project=version=input=null;tracks=[];$('songFile').value='';$('delay_ms').value=0;updateSlider('delay_ms');setPlayer();
+  songUrl='';project=version=input=null;tracks=[];$('songFile').value='';$('delay_ms').value=0;updateSlider('delay_ms');
+  if(reset){applyPersonal();select('duet','all');restoreKey()}
+  setPlayer();
 }
-function openProject(pid,vid){
-  clearSong();
+function openProject(pid,vid,keepSettings=false){
+  clearSong(keepSettings);
   project=data.projects.find(p=>p.id===pid);
   if(!project)return toast('这个作品已不在作品库。');
   version=project.versions.find(v=>v.id===vid)||project.versions[0];
   if(version){
+    select('duet',isDuet()?'male':'all');
     controls.forEach(k=>{
-      if(k==='blend'&&version.engine==='soulx')return;
+      if(k==='blend'&&!classicTake())return;
       $(k).value=k==='blend'?100*(version[k]??.45):(version[k]??$(k).defaultValue);
       updateSlider(k);
     });
     select('beauty',version.beauty||'off');
-    restoreRefine(classicTake()?version.refine:null);
-    select('format',version.format);select('octave',version.octave??0);
-    restorePerformer(version);
+    restoreRefine(classicTake()&&version.refine||null);
+    select('format',version.format);restoreKey(version);
+    renderPerformer(version.voice,true);
   }
   setPlayer();location.hash='studio';
 }
 $('version').onchange=()=>openProject(project.id,$('version').value);
 $('example').onclick=()=>{clearSong();input={name:DEMO,url:'/audio/demo/song.wav',demo:true};setPlayer()};
-$('change').onclick=clearSong;
+$('change').onclick=()=>clearSong();
 $('fresh').onclick=()=>{clearSong();location.hash='studio'};
 $('pick').onclick=()=>$('songFile').click();
 function loadFile(f){
@@ -231,7 +325,7 @@ function drawSamples(){
   $('recordHelp').hidden=!samples.some(s=>s.recorded);
   trainingHelp();guideProgress();
   $('count').textContent=n?n+' 段 · '+clock(samples.reduce((tot,f)=>tot+(f.seconds||0),0)):'';
-  $('files').innerHTML=samples.map((s,i)=>`<div class="file"><span title="${esc(s.file.name)}">${esc(s.file.name)}</span><select aria-label="待保存第 ${i+1} 段分类" class="kindSelect" data-pending="${i}">${guideOptions(s.step)}</select><audio preload="none" controls src="${s.url}"></audio><button aria-label="移除此段" class="icon" data-i="${i}">${icon('x')}</button></div>`).join('');
+  $('files').innerHTML=samples.map((s,i)=>`<div class="file"><span title="${esc(s.file.name)}">${esc(focusLabel(s)+s.file.name)}</span><select aria-label="待保存第 ${i+1} 段分类" class="kindSelect" data-pending="${i}">${guideOptions(s.step)}</select><audio preload="none" controls src="${s.url}"></audio><button aria-label="移除此段" class="icon" data-i="${i}">${icon('x')}</button></div>`).join('');
   all('[data-pending]').forEach(el=>el.onchange=()=>{samples[+el.dataset.pending].step=el.value;guideProgress()});
   all('.file button').forEach(b=>{
     const sample=samples[+b.dataset.i];
@@ -240,15 +334,20 @@ function drawSamples(){
       save.className='icon';save.title='保存这段录音';save.setAttribute('aria-label',save.title);
       save.href=sample.url;save.download=sample.file.name;save.innerHTML=icon('download');b.before(save);
     }
-    b.onclick=()=>{URL.revokeObjectURL(samples.splice(+b.dataset.i,1)[0].url);resetReview();drawSamples()};
+    b.onclick=()=>{
+      if(busy||recording||guideRecording)return;
+      if(sample.recorded&&!confirm('移除这段尚未保存的录音？可以先下载备份。'))return;
+      URL.revokeObjectURL(samples.splice(+b.dataset.i,1)[0].url);resetReview();drawSamples()
+    };
   });
+  lockFocus();
 }
-function addSamples(files,duration,step=captureKind()){
+function addSamples(files,duration,step=captureKind(),task=focusTask()){
   if(busy)return toast('请等任务结束后再添加录音。');
   if(samples.length+files.length>150)return toast('一次最多添加 150 段录音。');
   if(files.length)resetReview();
   for(const file of files){
-    const url=URL.createObjectURL(file),s={file,url,step,seconds:duration||0,recorded:!!duration};samples.push(s);
+    const url=URL.createObjectURL(file),s={file,url,step,task,seconds:duration||0,recorded:!!duration};samples.push(s);
     if(!duration){
       const audio=new Audio();audio.preload='metadata';
       audio.onloadedmetadata=()=>{
@@ -260,14 +359,19 @@ function addSamples(files,duration,step=captureKind()){
   }
   drawSamples();
 }
-$('samples').onchange=e=>{addSamples([...e.target.files]);e.target.value=''};
-$('add').onclick=()=>$('samples').click();
+let pickFor;
+$('samples').onchange=e=>{addSamples([...e.target.files],0,pickFor?.step,pickFor?.task);e.target.value='';pickFor=null};
+$('add').onclick=()=>{pickFor={step:captureKind(),task:focusTask()};$('samples').click()};
 drop($('sampleDrop'),addSamples);
 $('record').onclick=async()=>{
   if(recording){if(recorder.state==='recording')recorder.stop();return}
+  if(focusActive()&&lyricMode==='edit'){
+    if(!focusText($('focusOwn').value))return toast('请先保存歌词或取消编辑，再开始录音。');
+    commitLyrics();
+  }
   if(samples.length>=150)return toast('已达到 150 段上限，请先整理录音。');
   if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder)return toast('当前浏览器无法录音。请使用 Edge 或 Chrome 打开工作室，或直接导入录音。',5500);
-  const btn=$('record'),step=captureKind(),title=takeName();btn.disabled=true;
+  const btn=$('record'),step=captureKind(),title=takeName(),task=focusTask();btn.disabled=true;
   micState(true);
   let context,interval;
   try{
@@ -293,12 +397,12 @@ $('record').onclick=async()=>{
       btn.classList.remove('live');btn.innerHTML=icon('mic')+'开始录音';$('sampleHelp').textContent=help;$('meter').hidden=true;
       const type=recorder.mimeType||'audio/webm',ext=type.includes('mp4')?'m4a':type.includes('ogg')?'ogg':'webm';
       micState(false);
-      if(pieces.length)addSamples([new File(pieces,title+' '+(samples.length+1)+'.'+ext,{type})],elapsed,step);
+      if(pieces.length)addSamples([new File(pieces,title+' '+(samples.length+1)+'.'+ext,{type})],elapsed,step,task);
       else toast('没有录到声音，请检查麦克风。');
     };
     recorder.start(1000);recording=true;btn.classList.add('live');btn.innerHTML=icon('stop')+'结束录音';$('meter').hidden=false;
   }catch(e){
-    clearInterval(interval);
+    clearInterval(interval);recording=false;
     capture?.getTracks().forEach(t=>t.stop());context?.close();
     micState(false);
     toast('无法使用麦克风，请检查浏览器的录音权限和系统输入设备。也可以直接导入录音。',5500);
@@ -311,7 +415,8 @@ function setBusy(b){
   busy=b;
   renderBeauty();
   all('.submit,#add,#record,.file button,.kindSelect,#name,#epochs,#method,#bankSelect,#newBank,#archiveBank,.changeBank').forEach(btn=>btn.disabled=b);
-  renderEngineActions();
+  coachLock();
+  renderActions();
 }
 function showJob(j){
   job=j;$('progress').hidden=false;
@@ -330,6 +435,7 @@ async function start(mode,parts=null){
   const form=new FormData();
   if(mode==='train'||mode==='ingest'){
     settings.guide_steps=samples.map(s=>s.step||'free');
+    if(samples.some(s=>s.task))settings.guide_tasks=samples.map(s=>s.task||'');
     settings.profile=bank?.id||'';
     settings.base=bank?.current||'';
     settings.training=$('method').value;
@@ -348,15 +454,21 @@ async function start(mode,parts=null){
     settings.source='tracks';parts.forEach(part=>form.append('files',part));
   }else{
     if(!project&&!input){$('songFile').click();return}
-    if(mode==='cover'||mode==='soul_preview'){
-      if(mode==='soul_preview'&&!isSoul())return toast('请先选择 SoulX 演绎。');
-      if(isSoul()&&soulProblem())return toast(soulProblem());
-      if(!settings.voice){location.hash='voices';return toast('先训练一个音色，或保存录音后用 SoulX 演绎。')}
-      Object.assign(settings,engineSettings());
-      if(mode==='soul_preview')settings.position=a.currentTime||0;
+    if(mode==='cover'&&!settings.voice){location.hash='voices';return toast('请先训练一个音色。')}
+    if(mode==='cover'&&value('keyMode')!=='off'){
+      if(data.key_shift!==true)return toast('请重启拾音后再使用整曲变调。');
+      settings.key_mode=value('keyMode');
+      settings.semitones=settings.key_mode==='manual'?+$('semitones').value:0;
+      settings.octave=0;
     }
-    if(mode==='mix')Object.assign(settings,takeSettings(version));
-    if((mode==='cover'&&!isSoul())||(mode==='mix'&&classicTake()))settings.refine=refineSettings();
+    if(mode==='cover'&&value('duet')==='male'){
+      const issue=duetIssue();
+      if(issue)return toast(issue,6500);
+      settings.duet='male';
+    }
+    // Reuse the saved vocal on remix, even when another voice is selected.
+    if(mode==='mix'&&version)Object.assign(settings,{voice:version.voice||'',octave:version.octave??0,blend:version.blend??.45});
+    if(mode==='cover'||(mode==='mix'&&classicTake()))settings.refine=refineSettings();
     if(project){settings.project=project.id;settings.take=version?.take||'vocals'}
     else if(input.demo)settings.source='demo';
     else form.append('files',input.file);
@@ -365,7 +477,9 @@ async function start(mode,parts=null){
   form.append('settings',JSON.stringify(settings));
   setBusy(true);showJob({state:'running',percent:0,message:'正在将音频读入工作室…'});
   try{
-    showJob(await api('start',form));poll();
+    const started=await api('start',form);
+    pendingKey=mode==='cover'?{id:started.id,voice:settings.voice,auto:settings.key_mode==='auto'}:null;
+    showJob(started);poll();
   }catch(e){setBusy(false);$('progress').hidden=true;toast(e.message,6500)}
 }
 async function poll(){
@@ -375,7 +489,16 @@ async function poll(){
     if(!next){setBusy(false);$('progress').hidden=true;return}
     showJob(next);
     if(next.state==='running'){timer=setTimeout(poll,900);return}
-    await refresh(next.mode==='soul_preview'?undefined:next.voice);
+    await refresh(next.voice);
+    // A restored, externally submitted or failed job cannot change the preference.
+    if(next.state==='done'&&next.mode==='cover'&&pendingKey&&pendingKey.id===next.id){
+      const key='studio.autoKey.'+pendingKey.voice;
+      try{
+        if(pendingKey.auto)localStorage.setItem(key,'1');
+        else localStorage.removeItem(key);
+      }catch{}
+    }
+    pendingKey=null;
     if(next.profile){
       if(!savedBanks().some(v=>v.id===next.profile)){
         setBusy(false);$('progress').hidden=true;
@@ -394,18 +517,15 @@ async function poll(){
       if(bank?.last_import.job_id===next.id)clearSavedSamples();
     }
     if(next.state==='error'){
-      if(next.project&&next.mode!=='soul_preview')openProject(next.project);
+      if(next.project)openProject(next.project);
       return;
     }
     $('progress').hidden=true;
-    if(next.mode==='soul_preview'){
-      if(!next.preview)return toast('未收到小样，请重新试听。');
-      showSoulPreview(next);
-    }else if(next.voice){
+    if(next.voice){
       samples.filter(s=>!s.recorded).forEach(s=>URL.revokeObjectURL(s.url));samples=samples.filter(s=>s.recorded);drawSamples();$('name').value='';
       location.hash='studio';toast('新音色已选好，可以开始翻唱了。');
     }else{
-      openProject(next.project,next.version);
+      openProject(next.project,next.version,next.mode==='split'&&!project);
       toast(next.mode==='split'?'两条音轨已就绪，可以分别试听和下载。':'成品已保存，点击播放试听，或切换音轨对比。');
     }
   }catch(e){$('message').textContent='正在重新连接本机服务…';timer=setTimeout(poll,2500)}
@@ -420,7 +540,7 @@ $('exit').onclick=async()=>{
   if(recording||busy)return alert('请先结束录音或等待当前任务完成。');
   if(!confirm('关闭本机服务？下次双击「启动拾音.cmd」即可重新打开。'))return;
   try{
-    await api('exit',null);a.pause();$('manual').close();$('soulDialog').close();
+    await api('exit',null);a.pause();$('manual').close();
     $('exit').disabled=true;setBusy(true);
     $('device').textContent='已停止';document.querySelector('.device b').style.background='#acabb5';
     toast('工作室已停止。双击「启动拾音.cmd」可重新启动。',10000);

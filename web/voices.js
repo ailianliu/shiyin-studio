@@ -34,7 +34,6 @@ function renderBank(){
   $('methodWrap').hidden=!bank?.current;
   $('useBank').hidden=!bank?.current;
   $('useBank').textContent=bank?.number?'用 V'+bank.number+' 翻唱':'';
-  renderSoulShortcut();
   $('name').value='';
   $('method').value=bank?.versions.find(v=>v.id===bank.current)?.distorted?'fresh':'resume';
   $('epochs').value=bank?.current?'15':'60';
@@ -117,6 +116,7 @@ async function updateBank(action,item,field){
   }
   if(field)field.disabled=true;
   const versionChange=action==='activate';
+  if(versionChange&&samples.length)return toast('请先处理待保存录音，再切换训练版本。');
   try{
     const result=await api('voices/'+bank.id+'/'+action+'/'+item,null);
     if(bank?.id!==result.id)return;
@@ -124,11 +124,11 @@ async function updateBank(action,item,field){
     await refresh(versionChange?bank.id:null);
     if(versionChange){
       renderBank();showPanel('versions');
-      toast('已切换到 V'+bank.number+'，经典翻唱和续训都会使用这一版。');
+      toast('已切换到 V'+bank.number+'，翻唱和续训都会使用这一版。');
     }else{
       const pos=document.querySelector('.savedRows')?.scrollTop||0;
       if(action!=='label')resetReview();
-      stats();listAudio();trainingHelp();guideProgress();renderSoulShortcut();
+      stats();listAudio();trainingHelp();guideProgress();
       document.querySelector('.savedRows').scrollTop=pos;
     }
   }catch(e){
@@ -165,7 +165,7 @@ function renderVersions(demo){
   const title=demo?'《晴窗》合成音节 · 只读示例':referenceName(info)+' · 同段试听 · '+stamp(info.reference.seconds);
   const showScore=demo||info.reference.held_out;
   const cover=!demo&&!versions.find(v=>v.id===now)?.distorted&&data.projects.flatMap(p=>p.versions.map(v=>({p,v}))).find(({p,v})=>
-    p.name!==DEMO&&v.mode==='cover'&&v.engine!=='soulx'&&v.voice===info.id&&v.name===info.name+' · V'+info.number);
+    p.name!==DEMO&&v.mode==='cover'&&classicTake(v)&&v.voice===info.id&&v.name===info.name+' · V'+info.number);
   wrap.innerHTML=`<div class="compareIntro"><strong>${esc(title)}</strong><small>${demo?'示例使用无歌词的合成旋律，与个人音色无关。':esc(note)}</small></div>
     ${versions.some(v=>v.distorted)?`<p class="distortedWarn">${versions.filter(v=>v.distorted).map(v=>'V'+v.number).join('、')} 检测到严重失真。已保留旧版供对照，请用正常版本翻唱。</p>`:''}
     ${available.length?`<div class="compareBox">
@@ -189,7 +189,7 @@ function renderVersions(demo){
   if(cover)$('openVocal').onclick=()=>{
     if(input&&!input.demo&&!confirm('工作台有未处理的歌曲，切换到已保存的翻唱吗？'))return;
     openProject(cover.p.id,cover.v.id);
-    const dry=tracks.findIndex(t=>t.label==='新歌声');
+    const dry=tracks.findIndex(t=>t.file===cover.v.take+'.wav');
     if(dry>=0)setTrack(dry,false);
   };
   if(!available.length)return;
@@ -235,20 +235,11 @@ function renderVersions(demo){
 }
 function useBank(){
   if(!bank?.current)return;
-  switchEngine('rvc',bank.id);location.hash='studio';
+  renderPerformer(bank.id);location.hash='studio';
 }
-function renderSoulShortcut(){
-  const voice=bank&&soulBank(bank.id);
-  $('useSoulBank').hidden=!voice?.samples.some(eligibleSample);
-}
-$('useSoulBank').onclick=()=>{
-  if(!bank)return;
-  switchEngine('soulx',bank.id,'');location.hash='studio';
-};
 $('voiceLink').parentElement.onclick=()=>{
-  if(!isSoul())return;
-  const selected=soulBank($('voice').value);
-  if(selected&&!selected.demo&&selected.id!==bank?.id)changeSelection(selected.id);
+  const selected=savedBanks().find(v=>v.id===$('voice').value);
+  if(selected&&selected.id!==bank?.id)changeSelection(selected.id);
 };
 $('useBank').onclick=useBank;
 $('showAudio').onclick=()=>showPanel('audio');
@@ -280,20 +271,24 @@ $('archiveBank').onclick=async()=>{
 };
 function clearSavedSamples(){
   const rejected=new Set(bank.last_import.skipped?.map(row=>row.name));
-  samples=samples.filter(s=>{
-    if(s.recorded&&rejected.has(s.file.name))return true;
+  const ids=bank.last_import.sample_ids;
+  samples=samples.filter((s,i)=>{
+    if(Array.isArray(ids)?!ids[i]:rejected.has(s.file.name))return true;
     URL.revokeObjectURL(s.url);return false;
   });
   drawSamples();
 }
 async function afterImport(next){
-  if(bank.last_import.job_id===next.id)clearSavedSamples();
+  const saved=bank.last_import.job_id===next.id;
+  const task=focusTask(),fromPlan=!!task&&samples.some(s=>s.task===task);
+  if(saved)clearSavedSamples();
   location.hash='voices';
   if(next.trained){
     showPanel('versions');
     toast('已保存并选中 V'+next.trained+(next.evaluated?'，可试听或回工作台翻唱。':'。评估未完成，仍可正常翻唱。'),5000);
     $('bankVersions').scrollIntoView({block:'nearest'});
   }else{
+    if(saved&&fromPlan){focusSaved(task);return}
     toast(next.added?'已收录 '+next.added+' 段，音域分析已更新。':'未新增素材，未启动训练。请查看录音库的跳过原因。',4800);
     if(!next.added)$('bankAudio').scrollIntoView({block:'nearest'});
   }
@@ -308,6 +303,10 @@ async function initBank(){
   if(running){setBusy(true);showJob(data.job);poll()}
 }
 function openComparison(){
+  if(location.hash==='#voices/plan'&&focusAvailable()){
+    if(!focusEnabled()||!guideOpen)useFocus(true);
+    $('coach').scrollIntoView({block:'start'});return;
+  }
   if(location.hash!=='#voices/compare')return;
   showPanel('versions');
   $('bankVersions').closest('article').scrollIntoView({block:'start'});

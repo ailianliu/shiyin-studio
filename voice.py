@@ -418,8 +418,17 @@ class PatchSinger:
         return out[0,0].float().cpu().numpy()
 
 
+def _transfer_gain(rms, pred):
+    # A running sum can leave a tiny negative residue when the singer stops
+    # for a duet verse. Clamp before the fractional power to avoid NaNs.
+    level = np.maximum(uniform_filter1d(rms, 17), 0.)
+    generated = np.maximum(uniform_filter1d(pred, 17), 0.)
+    gain = np.clip((level / (generated + .0001)) ** .72, 0, 2.5)
+    return gain * np.clip(level / max(.0006, level.max()*.009), 0, 1)
+
+
 @torch.inference_mode()
-def convert(source, model_path, output, octave, blend, progress):
+def convert(source, model_path, output, octave, blend, progress, *, guard=False):
     progress(.01, "载入本地音色")
     torch.manual_seed(47)
     ext = Extractor()
@@ -433,10 +442,30 @@ def convert(source, model_path, output, octave, blend, progress):
     context, chunk, overlap = 100, 1200, 20
     padded = np.pad(x, (context*160, context*160 + frames*160-len(x)), mode='reflect')
     result = np.zeros(frames*HOP, dtype='float32')
+    protected = []
+    if guard:
+        from vocal_pitch import guard_melody
     for start in range(0, frames, chunk):
         end = min(frames, start+chunk+overlap)
         part = padded[start*160:(end+context*2)*160]
         phones, f0 = ext.extract(part)
+        if guard:
+            # Use the original pitch (before transposition) and the same audio
+            # and context as the tracker. Never modify the training features.
+            guarded, spans = guard_melody(part, f0.cpu().numpy())
+            if spans:
+                f0 = torch.as_tensor(guarded,device=f0.device,dtype=f0.dtype)
+            for lo, hi in spans:
+                left, right = max(start, start+lo-context), min(end, start+hi-context)
+                if left >= right:
+                    continue
+                # Collapse repeated detections in the overlap and adjacent
+                # stutters for display. The audio between edits is untouched
+                # in the F0 track.
+                if protected and left <= protected[-1][1]+6:
+                    protected[-1][1] = max(protected[-1][1],right)
+                else:
+                    protected.append([left,right])
         f0 *= 2.0 ** octave
         n = len(f0)
         out = _sing(net, bank, phones, f0, blend)
@@ -453,9 +482,7 @@ def convert(source, model_path, output, octave, blend, progress):
     # Transfer local dynamics, attenuating residual noise during instrumental breaks.
     rms = np.sqrt(np.mean(np.pad(x, (0,frames*160-len(x))).reshape(-1,160)**2, axis=1))
     pred = np.sqrt(np.mean(result.reshape(-1,HOP)**2, axis=1))
-    level = uniform_filter1d(rms, 17)
-    gain = np.clip((level / (uniform_filter1d(pred, 17) + .0001)) ** .72, 0, 2.5)
-    gain *= np.clip(level / max(.0006, level.max()*.009), 0, 1)
+    gain = _transfer_gain(rms, pred)
     line_gain = np.linspace(0, 1, HOP, endpoint=False, dtype='float32')
     delta = np.diff(gain, append=gain[-1])
     result.reshape(-1,HOP)[:] *= gain[:,None]+delta[:,None]*line_gain
@@ -464,3 +491,4 @@ def convert(source, model_path, output, octave, blend, progress):
         raise ValueError("没有生成有效歌声，请确认人声轨里有清晰独唱。")
     result *= min(3., .94 / np.max(np.abs(result)))
     sf.write(str(output), result, SR, subtype='PCM_24')
+    return [start/100 for start, _ in protected]

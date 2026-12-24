@@ -69,6 +69,7 @@ let stage='speech', guideOpen=true, guideBank, cueFrame=0, guideRecording=false;
 function selectedCue(){return cueLists[stage]?.[cueIndex[stage]]}
 function captureKind(){return guideOpen&&stage!=='review'?stage:'free'}
 function takeName(){
+  if(focusActive())return focusSongs[focusIndex].title;
   const key=captureKind(), cue=selectedCue();
   if(key==='free')return '录音';
   return cue===songbook.own?clipKinds[key]:cue.title.split(' · ')[0];
@@ -83,6 +84,7 @@ function guideData(info,queue){
   return {saved,pending,sung:saved.melody+saved.variety};
 }
 function guideProgress(){
+  if(focusEnabled()&&guideOpen){focusUpdate();return}
   const {saved,pending,sung}=guideData(bank,samples);
   const checked=all('#listenChecks input:checked').length;
   $('guideTotal').textContent='已收录清唱 '+clock(sung)+' / 10:00';
@@ -159,23 +161,28 @@ function resetReview(){
 }
 function coachLock(){
   const locked=recording||guideRecording;
-  all('#guideSteps button,#guideToggle,#stepNext,#guideText,#goSave').forEach(el=>el.disabled=locked);
+  all('#guideSteps button,#guideToggle,#stepNext,#guideText,#goSave').forEach(el=>el.disabled=locked||busy);
+  lockFocus();
 }
 function syncMic(){
   const guided=captureKind()!=='free';
   $('backToCue').hidden=!guided;
   const slot=$(guided?'guidedMic':'freeMic'),drop=$('sampleDrop');
   if(drop.parentElement!==slot)slot.appendChild(drop);
+  const holder=$(focusActive()?'focusTakes':'pendingPlace');
+  if($('files').parentElement!==holder)holder.appendChild($('files'));
   if(!recording)$('sampleHelp').textContent=guided?'当前分类为「'+clipKinds[stage]+'」。关掉外放，离麦克风一掌远，开头和结尾各留半秒。':'可拖入多段录音，推荐 10–20 分钟无伴奏独唱';
 }
 function setStage(next){
   if(recording||guideRecording)return;
   stopCue();stage=next;
+  focusLayout();
   const i=guideStages.findIndex(x=>x.key===stage);
   all('#guideSteps button').forEach((el,n)=>el.setAttribute('aria-pressed',String(i===n)));
   $('cuePane').hidden=stage==='review';
   $('reviewPane').hidden=stage!=='review';
-  if(stage!=='review'){
+  if(focusActive())showFocusSong();
+  else if(stage!=='review'){
     $('guideText').replaceChildren(...cueLists[stage].map((c,n)=>new Option(
       (c===songbook.own?'':stage==='speech'?'样稿 · ':'歌词 · ')+c.title,n)));
     $('guideText').selectedIndex=cueIndex[stage];
@@ -190,13 +197,17 @@ function setCoach(open){
   $('guideToggle').setAttribute('aria-expanded',String(open));
   $('guideToggle').textContent=open?'收起向导':'展开向导';
   if(open)setStage(stage);
-  else{stopCue();syncMic();guideProgress()}
+  else{stopCue();closeLyricsPage();syncMic();guideProgress()}
 }
 function resetCoach(){
   const id=bank?.id||'';
-  if(id!==guideBank){
+  if(id!==guideBank||focusVersion!==(bank?.current||'')){
     const creating=guideBank===''&&id&&samples.length;
     guideBank=id;
+    resetFocus();
+    if(focusEnabled()){
+      resetReview();guideOpen=true;setCoach(true);return;
+    }
     if(!creating){
       resetReview();
       const {saved}=guideData(bank,[]);
@@ -211,14 +222,17 @@ function micState(state){
   coachLock();
   if(state){
     all('#voices audio').forEach(el=>el.pause());
-    if(guideOpen&&stage!=='review'){
+    if(focusActive()){
+      if(lyricMode==='edit')showFocusText('mine');
+      $('guidedMic').scrollIntoView({block:'nearest'});
+    }else if(guideOpen&&stage!=='review'){
       if(selectedCue()===songbook.own)showCue();
       else if(!cueFrame)$('cueWords').scrollTop=0;
       $('guidedMic').scrollIntoView({block:'nearest'});
     }
   }else{
     stopCue();
-    if(guideOpen&&selectedCue()===songbook.own)showCue();
+    if(guideOpen&&!focusActive()&&selectedCue()===songbook.own)showCue();
     syncMic();
   }
 }
@@ -238,7 +252,13 @@ function initCoach(){
   };
   $('cueAuto').onclick=autoCue;
   for(const evt of ['wheel','touchstart','pointerdown','keydown'])$('cueWords').addEventListener(evt,stopCue,{passive:true});
-  $('goSave').onclick=$('goTrain').onclick=toTraining;
+  $('goSave').onclick=toTraining;
+  $('goTrain').onclick=()=>{
+    if(focusEnabled()){
+      $('method').value='resume';$('epochs').value='15';trainingHelp();
+    }
+    toTraining();
+  };
   $('backToCue').onclick=()=>$('coach').scrollIntoView({block:'start'});
   $('reviewListen').onclick=()=>{
     if(samples.length)return toTraining();

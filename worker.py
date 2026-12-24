@@ -1,13 +1,14 @@
 """One independent process per job so cancellation also frees the CUDA context."""
 from pathlib import Path
 import os
-import shutil
 import sys
 import time
 import traceback
 
-from library import ROOT, JOBS, PROJECTS, VOICES, read, write, uid
+from library import ROOT, JOBS, PROJECTS, VOICES, read, write
 import profiles
+import duet
+import keyfit
 os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", OMP_NUM_THREADS="6")
 job = JOBS / sys.argv[1]
 work = job / "work"
@@ -23,66 +24,12 @@ def at(lo, hi):
     return lambda p, msg: progress(lo + (hi-lo)*p, msg)
 
 
-def preview_song(folder, profile, offset=0, first=.02):
-    """Render a short, temporary audition without changing a project's manifest."""
-    import soundfile as sf
-    from audition import _start, SECONDS
-    from mixing import mix
-    import soul_engine
-    progress(first, "定位试听片段")
-    with sf.SoundFile(folder/'vocals.wav') as track, sf.SoundFile(folder/'music.wav') as backing:
-        if track.samplerate!=44100 or backing.samplerate!=44100:
-            raise ValueError("请重新导入工作台的两条分轨。")
-        span = min(len(track), len(backing), SECONDS*44100)
-        start = min(_start(track, max(0,opts['position']-offset)), len(backing)-span)
-        track.seek(start)
-        backing.seek(start)
-        for name,stream in [('vocals',track),('music',backing)]:
-            sf.write(work/(name+'.wav'),stream.read(span,dtype='float32'),44100,subtype='FLOAT')
-    stage = work/'preview'
-    stage.mkdir()
-    meta = soul_engine.convert(work/'vocals.wav',stage/'vocal.wav',profile,opts,at(first+.02,.9))
-    mix(stage/'vocal.wav',work/'music.wav',stage/'mix.wav',progress=at(.91,.995),
-        **{k:opts[k] for k in ('vocal_db','music_db','delay_ms','reverb','beauty','beauty_amount')})
-    stage.replace(job/'preview')
-    return dict(preview=True, start=round(offset+start/44100,3), seconds=round(span/44100,3),
-                reference_name=meta['name'],reference=meta['id'])
-
-
-def preview_input(inputs):
-    """Use existing stems when possible. Never publish the temporary separation."""
-    import soundfile as sf
-    from mixing import normalize
-    profile=read(VOICES/opts['voice']/'info.json')
-    if opts['project']:
-        return preview_song(PROJECTS/opts['project'],profile)
-    if opts['source']=='demo':
-        return preview_song(ROOT/'demo',profile)
-    from separation import separate
-    progress(.01,'准备试听片段')
-    song=normalize(inputs[0],work/'input-song.wav')
-    folder=work/'stems'
-    folder.mkdir()
-    with sf.SoundFile(song) as stream:
-        if len(stream)<44100:
-            raise ValueError('试听需要至少一秒的音频。')
-        # At the beginning, allow time to find a vocal after a long intro.
-        # Elsewhere only separate the requested span and a little context.
-        pos=max(0,min(round(opts['position']*44100),len(stream)-12*44100))
-        offset=max(0,pos-2*44100)
-        stream.seek(offset)
-        snippet=stream.read((60 if pos<4410 else 16)*44100,dtype='float32')
-        sf.write(folder/'song.wav',snippet,44100,subtype='FLOAT')
-    separate(folder/'song.wav',folder/'vocals.wav',folder/'music.wav',at(.03,.37))
-    return preview_song(folder,profile,offset/44100,.38)
-
-
 def run():
     progress(.005, "正在读取本机音频")
     from mixing import duration, normalize, mix
     inputs = sorted(work.glob("input*"))
-    if mode == 'soul_preview':
-        return preview_input(inputs)
+    if mode not in ('ingest','train','split','cover','mix') or opts.get('engine','rvc')!='rvc':
+        raise ValueError('不支持的任务类型，请刷新工作台再试。')
     if mode in ("ingest", "train") and not opts.get("synthetic"):
         return profiles.process(opts, inputs, work, job.name, progress)
     if mode == "train":  # Standalone legacy demo builder
@@ -141,6 +88,10 @@ def run():
         return {"project":pid}
     take = job.name
     performance = dict(engine='rvc')
+    reference = dest / 'vocals.wav'
+    backing = dest / 'music.wav'
+    new_tracks = []
+    partner = None
     refine = opts.get('refine', {'preset':'off'})
     refining = refine['preset'] != 'off'
     voice_end = .73 if refining else .89
@@ -148,20 +99,50 @@ def run():
         voice = VOICES / opts["voice"]
         profile = read(voice / 'info.json')
         vocals = work / (take+".wav")
-        if opts.get('engine')=='soulx':
-            import soul_engine
-            meta=soul_engine.convert(dest/'vocals.wav',vocals,profile,opts,at(start,.89))
-            name=profile['name']+' · SoulX'
-            performance=dict(engine='soulx',reference=meta['id'],reference_name=meta['name'],
-                             reference_start=meta['start'],reference_seconds=meta['seconds'],
-                             performance=opts['performance'],performance_amount=opts['performance_amount'])
-        else:
-            version = profiles.get_version(profile)
-            name = profile['name'] + (f" · V{version['number']}" if version else '')
-            performance['voice_version'] = version['id'] if version else ''
-            progress(start+.01, "正在载入声音模型")
-            from voice import convert
-            convert(dest/"vocals.wav",profiles.model_path(profile),vocals,opts["octave"],opts["blend"],at(start,voice_end))
+        version = profiles.get_version(profile)
+        name = profile['name'] + (f" · V{version['number']}" if version else '')
+        performance['voice_version'] = version['id'] if version else ''
+        if opts.get('duet') == 'male':
+            performance['duet'] = 'male'
+            reference, partner = duet.paths(work, take)
+            end = start + .46*(voice_end-start)
+            duet.separate(dest/'vocals.wav', reference, partner, at(start,end))
+            new_tracks.extend((reference,partner))
+            start = end
+        key_mode = opts.get('key_mode','original')
+        shift = 0
+        if key_mode != 'original':
+            if key_mode == 'auto':
+                end = start + .20*(voice_end-start)
+                shift = keyfit.recommend(reference,profile,version,at(start,end))
+                start = end
+            else:
+                shift = opts['semitones']
+            performance.update(key_mode=key_mode,semitones=shift)
+        octaves = keyfit.pitch_octaves(opts['octave'],shift)
+        if shift:
+            from transpose import shift_track
+            # Always shift from the original stems. Keep both originals for
+            # listening, later transpositions and the unshifted pitch guide.
+            new_music = work/f'music-{take}.wav'
+            progress(start, '伴奏同步'+keyfit.describe(shift)+' · 保持原速')
+            shift_track(backing,new_music,shift)
+            new_tracks.append(new_music)
+            backing = new_music
+            start += .27*(voice_end-start)
+            if partner is not None:
+                new_partner = work/f'partner-{take}.wav'
+                progress(start, '保留女声音色，同步调整音高')
+                shift_track(partner,new_partner,shift,vocal=True)
+                new_tracks.append(new_partner)
+                partner = new_partner
+                start += .24*(voice_end-start)
+        progress(start, "正在载入声音模型")
+        from voice import convert
+        fixed = convert(reference,profiles.model_path(profile),vocals,octaves,opts["blend"],
+                        at(start,voice_end),guard=refining and refine.get('repair',True))
+        if fixed:
+            performance['melody_repairs'] = fixed
         start = voice_end
         vocal_id = take
     else:
@@ -175,8 +156,17 @@ def run():
             opts.update(voice='', octave=0, blend=.45)
         elif source:
             opts.update({key:source[key] for key in ('voice','octave','blend')})
-            performance.update({k:source[k] for k in ('engine','voice_version','reference','reference_name',
-                'reference_start','reference_seconds','performance','performance_amount') if k in source})
+            performance.update({k:source[k] for k in ('engine','voice_version','duet','key_mode','semitones','melody_repairs') if k in source})
+            if source.get('duet') == 'male':
+                reference, partner = duet.paths(dest, vocal_id)
+                if not (reference.is_file() and partner.is_file()):
+                    raise ValueError('找不到原来的对唱分轨，请重新生成只换男声的翻唱。')
+            if source.get('semitones'):
+                backing = dest/f'music-{vocal_id}.wav'
+                if partner is not None:
+                    partner = dest/f'partner-{vocal_id}.wav'
+                if not backing.is_file() or (partner is not None and not partner.is_file()):
+                    raise ValueError('缺少本版变调分轨，请重新生成翻唱。')
     fmt = opts['format']
     filename = f"mix-{take}.{fmt}"
     options = {key:opts[key] for key in ('vocal_db','music_db','delay_ms','reverb')}
@@ -187,18 +177,21 @@ def run():
     mix_input = vocals
     if refining:
         if vocal_id == 'vocals' or performance['engine'] != 'rvc':
-            raise ValueError('录音室精修只适用于经典翻唱的歌声。')
+            raise ValueError('AI 修音只适用于翻唱的歌声。')
         from refinement import render
         origin = dict(name=name, voice=opts['voice'], blend=opts['blend'], octave=opts['octave'], **performance)
         refined = f"refined-{take}.wav"
         mix_input = work/refined
         end = .89 if mode == 'cover' else .72
-        report = render(vocals, dest/'vocals.wav', mix_input, refine, origin, at(start,end))
+        report = render(vocals, reference, mix_input, refine, origin, at(start,end))
         start = end
-    mix(mix_input, dest/"music.wav",work/filename,progress=at(start,.995),
+    mix(mix_input, backing,work/filename,progress=at(start,.995),
+        partner=partner, focus=refine['level'] if refining else 0,
         beauty_output=work/polished if enhanced else None, **options)
     if mode == 'cover':
         vocals.replace(dest/vocals.name)
+        for path in new_tracks:
+            path.replace(dest/path.name)
     if refined:
         mix_input.replace(dest/refined)
     if enhanced:

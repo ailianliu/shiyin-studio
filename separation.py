@@ -14,7 +14,7 @@ WINDOW = 8 * RATE
 STRIDE = WINDOW // 4
 
 
-def _split(input_file, voice, music, predict, progress):
+def _split(input_file, voice, music, predict, progress, label="分离人声与伴奏", *, padding="reflect"):
     """Overlap/add four predictions per interior sample. Flush only final samples."""
     length = len(input_file)
     # Leave at least 2 s of context around the real boundaries of the song.
@@ -30,7 +30,7 @@ def _split(input_file, voice, music, predict, progress):
         if not np.isfinite(chunk).all():
             raise ValueError("音频含无效采样值，请换一份录音。")
         if left or right:
-            chunk = np.pad(chunk, ((left, right), (0, 0)), mode="reflect")
+            chunk = np.pad(chunk, ((left, right), (0, 0)), mode=padding)
         estimate = predict(chunk) if chunk.any() else chunk
         if not np.isfinite(estimate).all():
             raise RuntimeError("分离模型输出异常，请检查输入音频。")
@@ -47,7 +47,7 @@ def _split(input_file, voice, music, predict, progress):
             level[:-STRIDE] = level[STRIDE:]
             level[-STRIDE:] = 0
         progress(0.07 + 0.92 * (index + 1) / len(starts),
-                 f"分离人声与伴奏 · 第 {index + 1} / {len(starts)} 段")
+                 f"{label} · 第 {index + 1} / {len(starts)} 段")
 
 
 def separate(source: Path, vocals: Path, instrumental: Path,

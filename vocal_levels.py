@@ -15,7 +15,7 @@ def _frame_db(samples, hop):
     if tail:
         energy = np.append(energy, np.mean(samples[-tail:] ** 2))
     if not np.isfinite(energy).all():
-        raise ValueError("精修人声含有无效采样点。")
+        raise ValueError("修音人声含有无效采样点。")
     return 10 * np.log10(np.maximum(energy, 1e-14)).astype(np.float64)
 
 
@@ -109,7 +109,7 @@ def apply_levels(samples, rate, f0, level, breath, measure=slice(None)):
     hop = int(rate // 100)
     if (x.ndim != 1 or rate < 16000 or rate % 100 or
             pitch.shape != ((len(x) + hop - 1) // hop,) or not np.isfinite(pitch).all()):
-        raise ValueError("精修需要单声道人声及对应的每 10 毫秒音高。")
+        raise ValueError("修音需要单声道人声及对应的每 10 毫秒音高。")
     if not (0 <= level <= 100 and 0 <= breath <= 100):
         raise ValueError("力度平衡和呼吸声弱化的范围为 0 到 100。")
     report = dict(breath_seconds=0., level_peak_db=0.)

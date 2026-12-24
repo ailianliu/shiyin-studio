@@ -1,7 +1,8 @@
-"""Offline audio decoding and two-track mixdown. All positions are in sample frames."""
+"""Offline audio decoding and stereo mixdown. All positions are in sample frames."""
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 import os
 from pathlib import Path
@@ -140,6 +141,14 @@ def _gain(blocks, target, adjust):
     return np.float32(10 ** ((correction + adjust) / 20))
 
 
+def _partner_gain(blocks):
+    """Match a second lead, without bringing faint separation bleed to the front."""
+    gain = _gain(blocks, -18, 0)
+    # Match normally down to -27 LUFS (+9 dB). Below that, taper the
+    # boost back to unity at -36 LUFS, including short male-only previews.
+    return np.float32(min(gain, max(1., 10**(18/20) / gain)))
+
+
 def _room():
     """Reproducible stereo room with early reflections and a damped diffuse tail."""
     rng = np.random.default_rng(924)
@@ -177,6 +186,7 @@ def _limiter(peaks):
 _TONE = {
     # Bell and shelf responses in dB at 170, 380, 1300, 3200, 5700, 11000 Hz.
     "natural": (.35, -1.45, 0, 1.65, .35, 1.7),
+    "clear": (.05, -2.6, 4., .6, 1., 1.4),
     "warm": (2.5, -.6, .2, .8, -.8, .3),
     "bright": (-.35, -1.9, .25, 2.8, 1.0, 3.8),
 }
@@ -302,19 +312,62 @@ def polish(vocals: Path, output: Path, beauty="natural", beauty_amount=45, progr
     return output
 
 
+def _presence_gain(voice, music, frames, offset, vg, mg, focus):
+    """Find simultaneous mid-band activity on the actual mix timeline."""
+    sos = signal.butter(2, (720, 4800), btype="bandpass", fs=_SR, output="sos")
+    curves = []
+    for track, delay, gain in ((voice, offset, vg), (music, 0, mg)):
+        energies = []
+        state = np.zeros((len(sos), 2))
+        for block in _blocks(track, frames, delay):
+            mid, state = signal.sosfilt(sos, block.mean(axis=1), zi=state)
+            edges = np.arange(0, len(mid), _HOP)
+            energies.append(np.add.reduceat(mid**2, edges) / np.minimum(_HOP, len(mid)-edges))
+        power = ndimage.uniform_filter1d(np.concatenate(energies), 9) * gain**2
+        curves.append(10 * np.log10(np.maximum(power, 1e-12)))
+    vocal, bed = curves
+    # Don't react to leakage, room noise, or an already prominent singer.
+    overlap = np.clip((vocal+48)/13, 0, 1) * np.clip((bed+46)/12, 0, 1)
+    depth = 2.7 * (focus/100.) * overlap * np.clip((bed-vocal+12)/15, 0, 1)
+    # A smooth release avoids pumping between syllables. No spectral edit
+    # in rests beyond the short attack/release window.
+    depth = ndimage.maximum_filter1d(depth, 15, origin=5, mode="constant")
+    depth = ndimage.gaussian_filter1d(depth, 5, mode="nearest", truncate=3)
+    return (1. - 10 ** (-depth / 20)).astype("float32")
+
+
+def _make_space(block, track, start, mg, curve, kernel):
+    """Subtract only a centred, zero-phase band. Keep the stereo sides intact."""
+    i = start // _HOP
+    points = curve[i:i + len(block)//_HOP + 2]
+    if not points.any():
+        return
+    margin = len(kernel)//2
+    resume = track.tell()
+    track.seek(max(0, start-margin))
+    pad = max(0, margin-start)
+    mid = track.read(len(block)+2*margin-pad, dtype="float32",
+                     always_2d=True, fill_value=0.).mean(axis=1)
+    track.seek(resume)
+    band = signal.fftconvolve(np.pad(mid,(pad,0)),kernel,mode="valid")
+    scale = np.interp(np.arange(len(block)), np.arange(len(points))*_HOP, points)
+    block -= (band * mg * scale)[:, None]
+
+
 def mix(vocals: Path, instrumental: Path, output: Path, *, vocal_db=0.0,
         music_db=0.0, reverb=12, delay_ms=0, beauty="off", beauty_amount=45,
-        beauty_output=None, progress=None):
-    """Render a stereo mix. A positive delay moves the voice later in the song."""
+        beauty_output=None, progress=None, focus=0, partner=None):
+    """Render a stereo mix. Voice effects and delay affect only the lead."""
     output = Path(output)
     enabled = _strength(beauty, beauty_amount) > 0
     solo = Path(beauty_output) if enabled and beauty_output is not None else None
-    _distinct([vocals, instrumental], [output] + ([solo] if solo else []))
+    inputs = [vocals, instrumental] + ([partner] if partner is not None else [])
+    _distinct(inputs, [output] + ([solo] if solo else []))
     fmt = output.suffix.lower()
     if fmt not in (".wav", ".mp3"):
         raise ValueError("混音格式支持 WAV 和 MP3。")
     if not (0 <= reverb <= 100 and -90 <= vocal_db <= 36 and -90 <= music_db <= 36
-            and math.isfinite(delay_ms)):
+            and math.isfinite(delay_ms) and 0 <= focus <= 100):
         raise ValueError("混音参数超出范围，请恢复默认设置。")
     report = progress or (lambda fraction, message: None)
     offset = round(delay_ms * _SR / 1000)
@@ -323,6 +376,7 @@ def mix(vocals: Path, instrumental: Path, output: Path, *, vocal_db=0.0,
         root = Path(tmp)
         report(0.01, "正在读取音轨")
         backing_path = _prepare(instrumental, root / "backing.wav")
+        partner_path = _prepare(partner, root / "partner.wav") if partner is not None else None
         if enabled:
             notify = report
             voice_path = polish(vocals, solo or root/"solo.wav", beauty, beauty_amount,
@@ -332,12 +386,21 @@ def mix(vocals: Path, instrumental: Path, output: Path, *, vocal_db=0.0,
             voice_path = _prepare(vocals, root / "voice.wav")
         raw = root / "raw.wav"
         wav = root / "master.wav"
-        with sf.SoundFile(str(voice_path)) as voice, sf.SoundFile(str(backing_path)) as music:
+        with (sf.SoundFile(str(voice_path)) as voice, sf.SoundFile(str(backing_path)) as music,
+              (sf.SoundFile(str(partner_path)) if partner_path is not None else nullcontext()) as kept):
             frames = len(music)
             report(0.08, "正在测量人声响度")
             vg = _gain(_blocks(voice, frames, offset), -18, vocal_db)
+            if kept is not None:
+                report(0.14, "正在匹配保留的女声响度")
+                pg = _partner_gain(_blocks(kept, frames))
+                partner_blocks = _blocks(kept, frames)
             report(0.19, "正在测量伴奏响度")
             mg = _gain(_blocks(music, frames), -18, music_db)
+            if focus:
+                report(.24, "正在找出伴奏盖住人声的位置")
+                presence = _presence_gain(voice, music, frames, offset, vg, mg, focus)
+                kernel = signal.firwin(257, [720,4800], pass_zero=False, fs=_SR).astype("float32")
             if reverb:
                 impulse = _room()
                 carry = np.zeros((len(impulse) - 1, 2), dtype=np.float32)
@@ -346,12 +409,16 @@ def mix(vocals: Path, instrumental: Path, output: Path, *, vocal_db=0.0,
                 for v, m in zip(_blocks(voice, frames, offset), _blocks(music, frames)):
                     v *= vg
                     m *= mg
+                    if focus:
+                        _make_space(m, music, done, mg, presence, kernel)
                     if reverb:
                         wet = signal.fftconvolve(v.mean(axis=1, keepdims=True), impulse, axes=0)
                         wet[:len(carry)] += carry
                         carry = wet[len(v):].copy()
                         v += wet[:len(v)] * (reverb * 0.0065)
                     m += v
+                    if kept is not None:
+                        m += next(partner_blocks) * pg
                     peaks.extend(_peaks(m))
                     dest.write(m)
                     done += len(m)

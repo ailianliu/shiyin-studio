@@ -71,7 +71,7 @@ class BeautyWorkflowTest(unittest.TestCase):
         spec.loader.exec_module(module)
         return module
 
-    def _convert(self, source, model, output, octave, blend, progress):
+    def _convert(self, source, model, output, octave, blend, progress, *, guard=False):
         self.assertEqual(model, self.fake_model)
         self.assertEqual((source.name, octave, blend), ("vocals.wav", -1, .32))
         self.assertEqual(sf.info(source).samplerate, 44100)
@@ -102,6 +102,175 @@ class BeautyWorkflowTest(unittest.TestCase):
         self.assertEqual(version["id"], result["version"])
         self.assertTrue((project/version["file"]).is_file())
         return project, version
+
+    def test_duet_cover_then_remix_preview_and_download(self):
+        import duet
+        s, lib = self.studio, self.library
+        profile = self.profiles.new_profile("对唱测试")
+        profile.update(current=lib.uid())
+        profile["versions"].append(dict(number=1, id=profile["current"]))
+        lib.write(lib.VOICES/profile["id"]/"info.json", profile)
+        model = self.profiles.model_path(profile)
+        model.parent.mkdir(parents=True)
+        model.touch()
+
+        def stereo(hz):
+            x = synthetic(44100, 3, hz=hz)
+            return np.column_stack([x,x*.8])
+
+        male, female = stereo(186), stereo(325)
+        inputs = [upload("人声.wav", male+female), upload("伴奏.wav", stereo(120))]
+        def split(source, a, b, progress):
+            self.assertEqual(source.name, 'vocals.wav')
+            sf.write(a, male, 44100, subtype='FLOAT')
+            sf.write(b, female, 44100, subtype='FLOAT')
+
+        def convert(source, path, target, octave, blend, progress, *, guard=False):
+            self.assertTrue(guard)
+            self.assertEqual(path, model)
+            np.testing.assert_array_equal(sf.read(source)[0], male)
+            sf.write(target, synthetic(40000, 3), 40000)
+            return [1.23]
+
+        def refine(dry, reference, result, settings, origin, progress):
+            self.assertEqual(origin['duet'], 'male')
+            np.testing.assert_array_equal(sf.read(reference)[0], male)
+            shutil.copyfile(dry, result)
+            return {}
+
+        self.convert.side_effect = convert
+        self._bind('refinement',SimpleNamespace(render=Mock(side_effect=refine)))
+        with patch.object(duet,'ready',return_value=True), patch.object(duet,'separate',side_effect=split) as sep:
+            self.assertTrue(s.state()['duet']['ready'])
+            project, v = self._job(inputs, mode='cover', source='tracks', voice=profile['id'],
+                                   duet='male', refine={'preset':'studio'})
+        sep.assert_called_once()
+        self.assertEqual(v['duet'], 'male')
+        self.assertEqual(v['melody_repairs'],[1.23])
+        a, b = duet.paths(project,v['take'])
+        for saved, expected in [(a,male), (b,female)]:
+            self.assertEqual(s.audio(project.name, saved.name).path,saved)
+            np.testing.assert_array_equal(sf.read(saved)[0],expected)
+        bad = project/f"female-{lib.uid()}.wav"
+        bad.touch()
+        for name in (bad.name, 'male-vocals.wav', '../'+a.name, b.name+'.mp3'):
+            with self.assertRaises(s.HTTPException) as err:
+                s.audio(project.name,name)
+            self.assertEqual(err.exception.status_code,404)
+
+        with patch.object(duet,'ready',return_value=False):
+            _, remix = self._job(mode='mix', project=project.name, take=v['take'],
+                                 refine={'preset':'studio'}, reverb=0)
+        self.convert.assert_called_once()
+        self.assertEqual((remix['take'],remix['duet']),(v['take'],'male'))
+        self.assertEqual(remix['melody_repairs'],[1.23])
+        expected = self.tmp/'expected.wav'
+        mix(project/remix['refined'],project/'music.wav',expected,partner=b,reverb=0,focus=58)
+        self.assertEqual(expected.read_bytes(),(project/remix['file']).read_bytes())
+        with patch('audition.render_pair',return_value=(b'1',b'2',0.)) as preview:
+            s.audition(s.Audition(project=project.name,take=v['take'],compare='mix',
+                                   refine={'preset':'studio'}))
+        self.assertEqual(preview.call_args.kwargs['reference'],a)
+        self.assertEqual(preview.call_args.kwargs['partner'],b)
+        _, all_voices = self._job(mode='mix',project=project.name,take='vocals',reverb=0)
+        self.assertNotIn('duet',all_voices)
+        mix(project/'vocals.wav',project/'music.wav',expected,reverb=0)
+        self.assertEqual(expected.read_bytes(),(project/all_voices['file']).read_bytes())
+
+    def test_auto_key_and_manual_duet_reuse_exact_take(self):
+        s, lib = self.studio, self.library
+        profile = self.profiles.new_profile("自动选调测试")
+        row = dict(id=lib.uid(), guide_step='melody', pitches=[0.]*128)
+        row['pitches'][55] = 15.
+        profile.update(current=lib.uid(),samples=[row])
+        profile['versions'].append(dict(number=1, id=profile['current'],sample_ids=[row['id']]))
+        lib.write(lib.VOICES/profile["id"]/"info.json",profile)
+        model = self.profiles.model_path(profile)
+        model.parent.mkdir(parents=True)
+        model.touch()
+        def stereo(hz):
+            x = synthetic(44100,2,hz=hz)
+            return np.column_stack([x,.85*x])
+        def convert(source,model,output,octave,blend,progress, *, guard=False):
+            sf.write(output,synthetic(40000,2,hz=225),40000)
+        def transpose(source,output,shift,*,vocal=False):
+            self.assertEqual(source.name.startswith('female-'),vocal)
+            sf.write(output,stereo(303 if vocal else 165),44100,subtype='FLOAT')
+        def split(source,a,b,progress):
+            sf.write(a,stereo(165),44100,subtype='FLOAT')
+            sf.write(b,stereo(262),44100,subtype='FLOAT')
+        self.convert.side_effect = convert
+        inputs=[upload("领唱.wav",stereo(262)),upload("乐器.wav",stereo(132))]
+        with patch('keyfit.recommend',return_value=-5) as recommend, patch('transpose.shift_track',side_effect=transpose) as move:
+            project,v=self._job(inputs,mode='cover',source='tracks',key_mode='auto',voice=profile['id'])
+            recommend.assert_called_once()
+            self.assertFalse(self.convert.call_args.kwargs['guard'])
+            self.assertEqual(self.convert.call_args.args[3],-5/12)
+            self.assertEqual(v['semitones'],-5)
+            self.assertEqual(move.call_count,1)
+            self.assertEqual(move.call_args.args[2],-5)
+            self.assertEqual(move.call_args.args[0],project/'music.wav')
+            with patch('duet.ready',return_value=True),patch('duet.separate',side_effect=split):
+                _,duet=self._job(mode='cover',project=project.name,voice=profile['id'],
+                                 key_mode='manual',semitones=3,duet='male')
+            self.assertEqual(self.convert.call_args.args[3],3/12)
+            self.assertEqual([c.args[2] for c in move.call_args_list],[-5,3,3])
+            for saved in [v,duet]:
+                take=saved['take']
+                backing=project/f'music-{take}.wav'
+                partner=project/f'partner-{take}.wav'
+                self.assertEqual(s.audio(project.name,backing.name).path,backing)
+                if saved is duet:
+                    self.assertEqual(s.audio(project.name,partner.name).path,partner)
+                else:
+                    partner.touch()
+                    with self.assertRaises(s.HTTPException):
+                        s.audio(project.name,partner.name)
+                _,remix=self._job(mode='mix',project=project.name,take=take,octave=1,reverb=0)
+                self.assertEqual(remix['semitones'],saved['semitones'])
+                self.assertEqual(remix['key_mode'],saved['key_mode'])
+                self.assertEqual(remix['octave'],0)
+                output=self.tmp/'对照.wav'
+                mix(project/(take+'.wav'),backing,output,reverb=0,partner=partner if saved is duet else None)
+                self.assertEqual(output.read_bytes(),(project/remix['file']).read_bytes())
+                with patch('audition.render_pair',return_value=(b'a',b'b',0)) as preview:
+                    s.audition(s.Audition(project=project.name,take=take,compare='mix',refine={'preset':'studio'}))
+                kwargs=preview.call_args.kwargs
+                self.assertEqual(kwargs['backing'],backing)
+                self.assertEqual(kwargs['origin']['semitones'],saved['semitones'])
+                if saved is duet:
+                    self.assertEqual(kwargs['partner'],partner)
+            self.assertEqual(move.call_count,3)
+            self.assertEqual(self.convert.call_count,2)
+            recommend.assert_called_once()
+
+    def test_no_ambiguous_or_unbounded_transposition(self):
+        s=self.studio
+        for key in [12,-12,False,.5,'3']:
+            with self.assertRaises(s.ValidationError):
+                s.Settings(mode='cover',key_mode='manual',semitones=key)
+        with patch.object(subprocess,'Popen') as spawn:
+            for bad in [dict(mode='mix',key_mode='auto'),
+                        dict(mode='cover',key_mode='auto',octave=-1),
+                        dict(mode='cover',key_mode='auto',semitones=1),
+                        dict(mode='train',key_mode='manual'),
+                        dict(mode='cover',semitones=4)]:
+                with self.assertRaises(s.HTTPException) as error:
+                    s.start(s.Settings(**bad),[])
+                self.assertIn('变调',error.exception.detail)
+            spawn.assert_not_called()
+
+    def test_invalid_duet_requests_fail_before_creating_a_job(self):
+        s = self.studio
+        with self.assertRaises(s.ValidationError):
+            s.Settings(mode='cover',duet='other')
+        with patch('duet.ready',return_value=False), patch.object(subprocess,'Popen') as spawn:
+            self.assertFalse(s.state()['duet']['ready'])
+            for mode in ('split','mix','train','cover'):
+                with self.assertRaises(s.HTTPException) as err:
+                    s.start(s.Settings(mode=mode,duet='male'),[])
+                self.assertIn('男声' if mode!='cover' else 'setup_duet',err.exception.detail)
+            spawn.assert_not_called()
 
     def test_cover_remix_new_preset_and_bypass(self):
         lib, s = self.library, self.studio
@@ -189,7 +358,7 @@ class BeautyWorkflowTest(unittest.TestCase):
             params = dict(mode='mix',project=project.name,take=v1['take'],octave=1,voice=lib.uid())
             _,v2 = self._job(**params,refine=dict(preset='strong',level=67))
             self.assertNotEqual(v2['refined'],v1['refined'])
-            self.assertEqual(v2['refine']['tune'],65)
+            self.assertEqual(v2['refine']['tune'],78)
             self.assertEqual(v2['refine']['level'],67)
             self.assertEqual(v2['refine_report']['tuned_seconds'],1.1)
             _,v3 = self._job(**params)
@@ -215,9 +384,51 @@ class BeautyWorkflowTest(unittest.TestCase):
         (folder/invalid).touch()
         with self.assertRaises(s.HTTPException):
             s.audio(folder.name,invalid)
-        for config in [dict(tune=101),dict(breath=-1),dict(vibrato=True),dict(preset='x'),dict(repair=2)]:
+        for config in [dict(tune=101),dict(tone=101),dict(breath=-1),dict(vibrato=True),dict(preset='x'),dict(repair=2)]:
             with self.assertRaises(s.ValidationError):
                 s.Refinement(**config)
+
+    def test_old_take_can_still_be_remixed_but_not_regenerated(self):
+        lib,s = self.library,self.studio
+        folder,take = self._audition_project()
+        sf.write(folder/'music.wav',synthetic(44100,2.5,hz=147),44100)
+        source = dict(take=take,engine='soulx',name='旧歌声',voice=lib.uid(),octave=0,blend=.45)
+        lib.write(folder/'info.json',dict(id=folder.name,versions=[source]))
+        original = (folder/(take+'.wav')).read_bytes()
+        with self.assertRaises(s.ValidationError):
+            s.Settings(mode='cover',engine='soulx')
+        with self.assertRaises(s.ValidationError):
+            s.Settings(mode='soul_preview')
+        _,remix = self._job(mode='mix',project=folder.name,take=take)
+        self.assertEqual(remix['engine'],source['engine'])
+        self.assertEqual(remix['take'],take)
+        self.assertEqual((folder/(take+'.wav')).read_bytes(),original)
+        self.assertEqual(s.audio(folder.name,take+'.wav').media_type,'audio/wav')
+        self.convert.assert_not_called()
+
+    def test_both_auditions_share_one_render_and_keep_mixer_settings(self):
+        s = self.studio
+        folder,take = self._audition_project()
+        sf.write(folder/'music.wav',synthetic(44100,22,hz=1234),44100)
+        req = s.Audition(project=folder.name,take=take,position=5.233,compare='mix',both=True,
+                         refine=dict(preset='studio'),beauty='warm',reverb=17,delay_ms=-83,music_db=-3)
+        with patch('audition._preview_refine',side_effect=lambda path,src,x,*args:x*.65) as process, \
+                patch('audition.mix',wraps=mix) as blend:
+            result = s.audition(req)
+        process.assert_called_once()
+        self.assertEqual([a.kwargs['focus'] for a in blend.call_args_list],[0,58])
+        for call in blend.call_args_list:
+            self.assertEqual([call.kwargs[k] for k in ('beauty','reverb','delay_ms','music_db')],
+                             ['warm',17,-83,-3])
+        self.assertEqual(float(result.headers['X-Start-Seconds']),5.233)
+        a,b,c = (int(result.headers[k]) for k in ('X-Before-Bytes','X-Pair-Bytes','X-Other-Before-Bytes'))
+        offsets = [0,a,b,b+c,len(result.body)]
+        data = [sf.read(BytesIO(result.body[first:last]))[0] for first,last in zip(offsets,offsets[1:])]
+        self.assertTrue(all(x.shape==(12*44100,2) for x in data))
+        np.testing.assert_allclose(data[2],data[3],atol=1e-6)
+        self.assertGreater(np.std(data[1]-data[0]),.0001)
+        self.assertGreater(np.std(data[2]-data[0]),.02)
+        self.assertFalse(s.refining_preview)
 
     def _audition_project(self):
         lib = self.library

@@ -38,12 +38,24 @@ def _shift(x, rate, hz, target):
     radius = np.rint(np.maximum(np.r_[left[0],left],np.r_[left,left[-1]])).astype(int)
     out = np.zeros_like(x)
     weights = np.zeros_like(x)
-    for s, d, r in zip(np.rint(source[ix]).astype(int), np.rint(dest).astype(int), radius[ix]):
-        a = min(r, s, d)
-        b = min(r+1, len(x)-s, len(x)-d)
+    # Round the destination only. Carry the difference as a fractional
+    # source delay, so rounding error cannot wobble the high harmonics.
+    centres = np.rint(dest).astype(int)
+    pos = source[ix]+(centres-dest)
+    start = np.floor(pos).astype(int)
+    t = pos-start
+    coeff = np.stack((-t*(t-1)*(t-2)/6, (t+1)*(t-1)*(t-2)/2,
+                      -(t+1)*t*(t-2)/2, (t+1)*t*(t-1)/6),axis=1).astype('float32')
+    for s, d, r, c in zip(start,centres,radius[ix],coeff):
+        a = min(r, s-1, d)
+        b = min(r+1, len(x)-s-2, len(x)-d)
+        if b+a<=0:
+            continue
         w = _window(r)[r-a:r+b]
         weights[d-a:d+b] += w
-        out[d-a:d+b] += x[s-a:s+b]*w
+        grain = (x[s-a-1:s+b-1]*c[0] + x[s-a:s+b]*c[1] +
+                 x[s-a+1:s+b+1]*c[2] + x[s-a+2:s+b+2]*c[3])
+        out[d-a:d+b] += grain*w
     # Never expose a partial grain or alter an unvoiced neighbour.
     out /= np.maximum(weights, .01)
     fade = min(len(x)//2, max(rate//100, int(2.5*max(radius))))

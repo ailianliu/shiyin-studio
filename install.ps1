@@ -1,7 +1,6 @@
 #requires -Version 7.0
 # First-time setup only. Ordinary use of the app is offline.
 param(
-    [switch]$SoulX,
     [ValidateSet('cu130','cu128')][string]$TorchIndex = 'cu130'
 )
 $ErrorActionPreference = 'Stop'
@@ -27,7 +26,6 @@ try {
     & .\setup_rvc.ps1
     & .\setup_separation.ps1
     & .\setup_similarity.ps1
-    if ($SoulX) { & .\setup_soul_weights.ps1 }
     Invoke-CheckedProgram $python @('-X','utf8','tests/create_demo.py')
     Invoke-CheckedProgram $python @('-X','utf8','check_install.py')
     Write-Host 'Ready. Open the launcher or run .\.venv\Scripts\python.exe -X utf8 studio.py --open'

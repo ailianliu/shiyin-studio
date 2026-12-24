@@ -59,6 +59,20 @@ def _unit(values):
     return [float(x) / length for x in values]
 
 
+def embedding_samples(mono, rate):
+    """Embed an already activity-trimmed phrase without intermediate files."""
+    import torch
+
+    x = np.asarray(mono, dtype=np.float32)
+    if x.ndim != 1 or len(x) < rate or not np.isfinite(x).all():
+        raise ValueError("缺少可比较的人声片段。")
+    x = resample_poly(x-x.mean(), RATE, rate)
+    peak = float(np.max(np.abs(x)))
+    if peak < 1e-6:
+        raise ValueError("人声片段太安静。")
+    return _unit(_model()(torch.from_numpy(x * (.85/peak))).tolist())
+
+
 def embedding(path: Path) -> list[float]:
     """Return a 192-dimensional unit vector. No audio or vectors are saved."""
     import torch

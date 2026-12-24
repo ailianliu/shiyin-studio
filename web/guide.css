@@ -16,6 +16,58 @@
 .stepBar{display:block;position:absolute;bottom:0;height:3px;left:0;right:0}
 .stepBar span{display:block;height:100%;background:#9577f7;transition:width .18s}
 .reached .stepBar span{background:#39bc9b}
+
+/* Song-by-song recordings share the main teleprompter and microphone. */
+#coachModes button{white-space:nowrap}
+#focusPlan{margin:16px 0 18px;scroll-margin-top:12px}
+.focusIntro{gap:10px;flex-wrap:wrap;font-size:14px}
+#focusHint,#focusSummary,#lyricNote,#focusStatus,#focusSaved{font-size:12px;color:#69657f;line-height:1.65}
+#focusHint,#focusSummary{margin:5px 0 10px}
+#focusPitch{margin:-4px 0 10px;font-size:12px;color:#5d479a;font-variant-numeric:tabular-nums}
+#focusSongs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+#focusSongs button{gap:9px;min-width:0;background:#f9f9fc;text-align:left;justify-content:flex-start;
+  border:1px solid #e8e7f2;border-radius:10px;padding:8px 10px;min-height:55px;font-size:13px;line-height:1.4}
+#focusSongs button b{display:grid;place-items:center;flex-shrink:0;width:24px;height:24px;border-radius:50%;font-size:12px;background:#eeedf6;color:#746e8b}
+#focusSongs button small{display:block;font:400 11.5px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;color:#78738b;font-variant-numeric:tabular-nums}
+#focusSongs button:hover,#focusSongs button[aria-pressed=true]{border-color:#aa97fb;color:#5534c7;background:#f3efff}
+#focusSongs button[aria-pressed=true] b{background:#6c48ec;color:white}
+#focusSongs button.reached b{background:#d6f4e8;color:#147154}
+#focusTitle{display:flex;align-items:center;justify-content:space-between;gap:10px 20px;flex-wrap:wrap;padding-top:14px;border-top:1px solid var(--stroke);margin-bottom:6px}
+#focusTitle .row{flex-wrap:wrap;gap:7px 14px}
+#focusGoal{font-size:12px;color:#71698b}
+.lyricActions button{height:32px;font-size:13px}
+#pageFollow{display:flex;align-items:center;gap:6px;color:#61597d;font-size:12px;cursor:pointer}
+#followLyrics{accent-color:#6846ed}
+.lyricActions button[aria-pressed=true]{color:#3b258e;text-decoration:underline;text-underline-offset:4px}
+#lyricNote a{color:#5839ca;text-decoration:underline}
+#lyricPage iframe{display:block;width:100%;height:clamp(310px,46vh,490px);border:0;border-radius:12px;background:white}
+#lyricEditor{padding:10px 14px}
+#lyricEditor .row{gap:8px;flex-wrap:wrap}
+#lyricEditor small{flex:1;color:var(--muted)}
+#focusOwn{display:block;box-sizing:border-box;width:100%;height:220px;background:transparent;border:0;resize:vertical;font-size:16px;line-height:1.8;font-family:inherit;color:inherit;padding:8px}
+#focusSaved{width:100%;min-width:0}
+#focusSaved audio{width:100%;height:34px;margin-top:5px;display:block}
+#focusNav{gap:8px 16px;margin-top:12px;flex-wrap:wrap}
+#focusNav .primary,#focusNav .secondary,#lyricEditor .secondary{height:37px;min-width:0;padding:0 15px;font-size:13px}
+#focusStatus{flex:1}
+#focusTakes .file{grid-template-columns:minmax(130px,1fr) auto minmax(180px,1fr) 34px 34px}
+#focusTakes .file audio{grid-column:auto;width:100%}
+@media(max-width:940px){
+  #focusSongs{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .coachHead{flex-wrap:wrap}
+  #focusSongs button{padding:6px 9px}
+}
+@media(max-width:710px){
+  #coachModes{order:3;flex-basis:100%}
+  #focusNav,#focusTitle .row{gap:6px 10px}
+  #focusSongs{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+  #focusSongs button{padding:5px 6px;gap:5px;min-height:45px;font-size:12px}
+  #focusSongs button b{width:18px;height:18px;font-size:10px}
+  #focusTakes .file{grid-template-columns:1fr auto 34px 34px}
+  #focusTakes .file audio{grid-column:1 / span 2;width:100%}
+  #focusStatus{order:-1;flex:1 0 100%}
+  #focusTitle .lyricActions{justify-content:flex-start}
+}
 .cueHeading,.cueControls,.sampleFacts{display:flex;align-items:center;gap:10px}
 .cueHeading{justify-content:space-between;flex-wrap:wrap;margin-bottom:12px}
 #guideText{max-width:100%;width:auto;font-size:15px;font-weight:600;height:38px;color:#392e67;border-color:#e0ddef;padding:0 10px}

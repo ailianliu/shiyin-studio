@@ -1,4 +1,4 @@
-"""Inference for the 44.1 kHz stereo Mel-Band RoFormer vocal checkpoint.
+"""Inference for stereo Mel-Band (vocal) and Band-Split (duet) RoFormers.
 
 Each band has its own projection and complex-valued output mask. Keep
 normalization, residuals and the FFT in float32 even with half weights.
@@ -31,14 +31,18 @@ def _mel_slices():
 
 class VocalSeparator:
     def __init__(self, weights: Path, device: str):
+        self._init(load_file(str(weights)), _mel_slices(), device, depth=6)
+
+    def _init(self, state, bands, device, depth):
+        self.depth = depth
         self.device = torch.device(device)
         self.dtype = torch.float16 if self.device.type == "cuda" else torch.float32
         self.params = {}
-        for name, value in load_file(str(weights)).items():
+        for name, value in state.items():
             # The '.gamma' scales and rotary frequencies are used in fp32.
             dtype = self.dtype if name.endswith((".weight", ".bias")) else torch.float32
             self.params[name] = value.to(device=self.device, dtype=dtype)
-        self.bands = _mel_slices()
+        self.bands = bands
         counts = np.zeros(FFT // 2 + 1, np.float32)
         for i, region in enumerate(self.bands):
             if (region.stop - region.start) * 4 != self.params[f"band_split.to_features.{i}.0.gamma"].numel():
@@ -75,7 +79,8 @@ class VocalSeparator:
         gate = self._linear(normed, attn + "to_gates").sigmoid().unsqueeze(-1)
         x = x + self._linear((attended * gate).flatten(-2), attn + "to_out.0")
         hidden = F.gelu(self._linear(self._norm(x, ff + "0"), ff + "1"))
-        return self._norm(x + self._linear(hidden, ff + "4"), name + ".norm")
+        x = x + self._linear(hidden, ff + "4")
+        return self._norm(x, name + ".norm") if name + ".norm.gamma" in self.params else x
 
     @torch.inference_mode()
     def predict(self, stereo):
@@ -90,9 +95,14 @@ class VocalSeparator:
             z = self._norm(parts[:, region].flatten(1), prefix + "0")
             features.append(self._linear(z, prefix + "1"))
         x = torch.stack(features, dim=1).float()
-        for layer in range(6):
+        for layer in range(self.depth):
             x = self._axial(x.transpose(0, 1).contiguous(), f"layers.{layer}.0")
             x = self._axial(x.transpose(0, 1).contiguous(), f"layers.{layer}.1")
+        estimate = self._mask(x, parts).permute(2, 1, 0) * spec
+        result = torch.istft(estimate, FFT, HOP, window=self.window, length=len(stereo))
+        return result.T.contiguous().cpu().numpy()
+
+    def _mask(self, x, parts):
         mask = torch.zeros_like(parts)
         for i, region in enumerate(self.bands):
             prefix = f"mask_estimators.0.to_freqs.{i}.0."
@@ -100,6 +110,34 @@ class VocalSeparator:
             z = self._linear(z, prefix + "2").tanh()
             z = F.glu(self._linear(z, prefix + "4"), dim=-1)
             mask[:, region] += z.view(-1, region.stop - region.start, 2, 2)
-        estimate = torch.view_as_complex(mask / self.counts).permute(2, 1, 0) * spec
-        result = torch.istft(estimate, FFT, HOP, window=self.window, length=len(stereo))
-        return result.T.contiguous().cpu().numpy()
+        return torch.view_as_complex(mask / self.counts)
+
+
+class DuetSeparator(VocalSeparator):
+    """aufr33 two-head BS-RoFormer. The caller verifies the exact checkpoint first."""
+    def __init__(self, weights: Path, device: str):
+        widths = [2]*24 + [4]*12 + [12]*8 + [24]*8 + [48]*8 + [128, 129]
+        edges = np.cumsum([0] + widths).tolist()
+        bands = [slice(a, b) for a, b in zip(edges, edges[1:])]
+        state = torch.load(weights, map_location="cpu", weights_only=True, mmap=True)
+        self._init(state, bands, device, depth=8)
+
+    def _head(self, x, head):
+        outputs = []
+        for i in range(len(self.bands)):
+            prefix = f"mask_estimators.{head}.to_freqs.{i}.0."
+            hidden = self._linear(x[:, i], prefix + "0").tanh()
+            outputs.append(F.glu(self._linear(hidden, prefix + "2"), dim=-1))
+        values = torch.cat(outputs, dim=1).float().view(x.shape[0], -1, 2, 2)
+        return torch.view_as_complex(values)
+
+    def _mask(self, x, parts):
+        x = self._norm(x, "final_norm")
+        male, female = self._head(x, 0), self._head(x, 1)
+        # Project the two masks onto a sum of one. Assign more of the
+        # reconstruction residual to the stronger voice in each TF bin.
+        power = male.abs().square()
+        share = power / (power + female.abs().square() + 1e-8)
+        mask = male + (1 - male - female) * share
+        mask[:, 0] = 0
+        return mask

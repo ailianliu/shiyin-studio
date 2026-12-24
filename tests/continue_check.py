@@ -1,6 +1,6 @@
 r"""Offline CUDA smoke test for incremental training, using only synthetic audio.
 
-Run from the project root with .\engine\python.exe -X utf8 tests\continue_check.py.
+Run from the project root with .\.venv\Scripts\python.exe -X utf8 -m tests.continue_check.
 The checkpoints, cache, exported models and render live in a temporary folder.
 """
 from pathlib import Path

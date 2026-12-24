@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Literal
+from typing import Annotated, Literal
 import urllib.request
 import webbrowser
 
@@ -18,13 +18,15 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import BaseModel, Field, ValidationError
 import uvicorn
 
 from library import DATA, JOBS, PROJECTS, ROOT, VOICES, catalog, uid, read, write
+import duet
+import keyfit
 import profiles
-import soul_reference
-import soul_engine
+from personal import Refinement, Beauty, SaveTuning, save_custom
+
 
 PORT = 17866
 URL = f'http://127.0.0.1:{PORT}'
@@ -35,45 +37,30 @@ HIDDEN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 WEB = ROOT / 'web'
 
 
-class Refinement(BaseModel, extra="forbid"):
-    preset: Literal['off','natural','studio','strong'] = 'off'
-    tune: int = Field(35, ge=0, le=100, strict=True)
-    stability: int = Field(40, ge=0, le=100, strict=True)
-    vibrato: int = Field(90, ge=0, le=100, strict=True)
-    level: int = Field(45, ge=0, le=100, strict=True)
-    breath: int = Field(30, ge=0, le=100, strict=True)
-    repair: bool = Field(True, strict=True)
-
-    @model_validator(mode='before')
-    @classmethod
-    def defaults(cls, obj):
-        if isinstance(obj, dict):
-            for key, values in [('natural', (20,25,100,25,15)), ('strong', (65,70,80,60,45))]:
-                if obj.get('preset') == key:
-                    return {**dict(zip(('tune','stability','vibrato','level','breath'),values)), **obj}
-        return obj
-
-
 class VocalStyle(BaseModel):
-    beauty: Literal['off','natural','warm','bright'] = 'off'
+    music_db: float = Field(0,ge=-24,le=12)
+    vocal_db: float = Field(0,ge=-24,le=12)
+    reverb: int = Field(12,ge=0,le=100)
+    delay_ms: int = Field(0,ge=-1000,le=1000)
+    beauty: Beauty = 'off'
     beauty_amount: int = Field(45, ge=0, le=100)
     refine: Refinement = Field(default_factory=Refinement)
 
 
 class Audition(VocalStyle):
+    compare: Literal['auto','mix','vocal','beauty'] = 'auto'
+    both: bool = Field(False,strict=True)
     project: str = Field(pattern='^[0-9a-f]{32}$')
     take: str = Field('vocals', pattern='^(vocals|[0-9a-f]{32})$')
     position: float = Field(0., ge=0., le=3601.)
 
 
 class Settings(VocalStyle):
-    mode: Literal['ingest','train','split','cover','mix','soul_preview']
-    engine: Literal['rvc','soulx'] = 'rvc'
-    reference: str = Field('',pattern='^([0-9a-f]{32})?$')
-    performance: Literal['original','steady','expressive'] = 'expressive'
-    performance_amount: int = Field(65,ge=0,le=100)
-    position: float = Field(0.,ge=0.,le=3601.)
+    mode: Literal['ingest','train','split','cover','mix']
+    duet: Literal['all','male'] = 'all'
+    engine: Literal['rvc'] = 'rvc'
     guide_steps: list[profiles.GuideStep] | None = Field(None, max_length=150)
+    guide_tasks: list[Annotated[str, Field(pattern=profiles.GUIDE_TASK_PATTERN)]] | None = Field(None, max_length=150)
     profile: str = Field('', pattern='^([0-9a-f]{32})?$')
     base: str = Field('', pattern='^([0-9a-f]{32})?$')
     training: Literal['resume','fresh'] = 'resume'
@@ -85,10 +72,8 @@ class Settings(VocalStyle):
     epochs: Literal[15,60,120] = 60
     blend: float = Field(.45,ge=0,le=.85)
     octave: Literal[-1,0,1] = 0
-    music_db: float = Field(0,ge=-24,le=12)
-    vocal_db: float = Field(0,ge=-24,le=12)
-    reverb: int = Field(12,ge=0,le=100)
-    delay_ms: int = Field(0,ge=-1000,le=1000)
+    key_mode: Literal['original','auto','manual'] = 'original'
+    semitones: int = Field(0,ge=-11,le=11,strict=True)
     format: Literal['wav','mp3'] = 'wav'
 
 
@@ -119,10 +104,8 @@ async def lifespan(app):
             return
         loop.default_exception_handler(ctx)
     loop.set_exception_handler(on_disconnect)
-    prune_previews()
     yield
     stop_worker()
-    prune_previews()
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
@@ -141,7 +124,8 @@ async def local(request: Request, call_next):
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
     response.headers['Content-Security-Policy'] = ("default-src 'self'; media-src 'self' blob:; img-src 'self' data:; "
-        "style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        "style-src 'self' 'unsafe-inline'; frame-src https://music-tw.line.me; "
+        "object-src 'none'; frame-ancestors 'none'; base-uri 'none'")
     return response
 
 
@@ -197,12 +181,8 @@ def state():
     with lock:
         status = worker_status()
     banks = catalog(VOICES)
-    ready = soul_engine.ready()
-    soul = dict(ready=ready, message='' if ready else '请先安装或修复本机 SoulX 模型。',
-                voices=[dict(id=v['id'],name=v['name'],demo=v.get('demo',False),samples=clips)
-                        for v in banks if (clips:=soul_reference.choices(v))])
     return dict(app='singing-studio',device=device,voices=[profiles.summary(v) for v in banks],
-                projects=catalog(PROJECTS),job=status,soul=soul)
+                projects=catalog(PROJECTS),job=status,duet=dict(ready=duet.ready()),range_tone=True,key_shift=True)
 
 
 @app.get('/api/job')
@@ -225,6 +205,22 @@ def profile_info(key):
 @app.get('/api/voices/{key}')
 def details(key: str):
     return profiles.view(profile_info(key))
+
+
+@app.post('/api/voices/{key}/personal')
+def personal_settings(key: str, request: SaveTuning):
+    with lock:
+        info = profile_info(key)
+        if request.version != info['current'] or not profiles.get_version(info):
+            raise HTTPException(409,'演唱音色版本已改变，请刷新后重试。')
+        folder = VOICES/key/'versions'/request.version
+        try:
+            personal = save_custom(folder,request.settings)
+        except ValueError as exc:
+            raise HTTPException(400,str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(500,'无法保存个人调音，请检查本机磁盘空间。') from exc
+        return dict(personal=personal)
 
 
 def _edit_profile(key, item, edit, *args):
@@ -275,9 +271,23 @@ def audio(project:str, filename:str):
     if project == 'demo' and filename == 'song.wav':
         return FileResponse(ROOT/'demo/song.wav', media_type="audio/wav")
     check_id(project)
-    if not re.fullmatch(r'((song|vocals|music|(?:(?:polished|refined)-)?[0-9a-f]{32})\.wav|mix-[0-9a-f]{32}\.(wav|mp3))',filename):
+    if not re.fullmatch(r'((song|vocals|music|(?:(?:polished|refined|male|female|music|partner)-)?[0-9a-f]{32})\.wav|mix-[0-9a-f]{32}\.(wav|mp3))',filename):
         raise HTTPException(404)
-    if filename.startswith(('polished-', 'refined-')):
+    if filename.startswith(('music-', 'partner-')):
+        manifest = PROJECTS/project/'info.json'
+        take = filename.split('-',1)[1][:-4]
+        if not manifest.is_file() or not any(
+                v.get('take') == take and v.get('semitones')
+                and (filename.startswith('music-') or v.get('duet')=='male')
+                for v in read(manifest)['versions']):
+            raise HTTPException(404)
+    elif filename.startswith(('male-', 'female-')):
+        manifest = PROJECTS/project/'info.json'
+        take = filename.split('-',1)[1][:-4]
+        if not manifest.is_file() or not any(v.get('duet') == 'male' and v.get('take') == take
+                                             for v in read(manifest)['versions']):
+            raise HTTPException(404)
+    elif filename.startswith(('polished-', 'refined-')):
         manifest = PROJECTS/project/'info.json'
         field = filename.split('-',1)[0]
         if not manifest.is_file() or not any(v.get(field) == filename for v in read(manifest)['versions']):
@@ -297,14 +307,18 @@ def classic_take(folder, take):
         for row in reversed(read(folder/'info.json')['versions']):
             if row['take'] == take and row.get('engine','rvc') == 'rvc':
                 return row
-    raise HTTPException(400, '录音室精修需要经典翻唱的「新歌声」，请选择经典翻唱版本。')
+    raise HTTPException(400, '此版本无法直接修音，请先用训练好的音色生成翻唱。')
 
 
 @app.post('/api/audition')
 def audition(s: Audition):
     global refining_preview
     refine = s.refine.preset != 'off'
-    if not refine and (s.beauty == 'off' or not s.beauty_amount):
+    if s.both and s.compare not in ('mix','vocal'):
+        raise HTTPException(400,'双模式试听只适用于 AI 修音。')
+    if s.compare in ('mix','vocal') and not refine:
+        raise HTTPException(400,'请开启 AI 修音后再试听对比。')
+    if (not refine or s.compare=='beauty') and (s.beauty == 'off' or not s.beauty_amount):
         raise HTTPException(400,'请先选择一种美化风格并调高强度。')
     if not preview_lock.acquire(blocking=False):
         raise HTTPException(409,'正在准备上一段试听，请稍后再试。')
@@ -317,14 +331,29 @@ def audition(s: Audition):
                 raise HTTPException(404, '找不到对应的原始歌声，请重新打开作品。')
             if refine:
                 if child is not None and child.poll() is None:
-                    raise HTTPException(409, '请等当前任务结束后再试听精修。')
+                    raise HTTPException(409, '请等当前任务结束后再试听修音效果。')
                 origin = classic_take(folder, s.take)
                 refining_preview = True
         from audition import render_pair
         params = dict(refine=s.refine.model_dump(), origin=origin) if refine else {}
-        before, after, start_time = render_pair(folder/(s.take+'.wav'),s.position,s.beauty,s.beauty_amount,**params)
-        return Response(before+after, media_type='application/octet-stream', headers={
-            'X-Before-Bytes': str(len(before)), 'X-Start-Seconds': str(start_time)})
+        if refine and origin.get('duet') == 'male':
+            reference, partner = duet.paths(folder, s.take)
+            params.update(reference=reference, partner=partner)
+        if refine and origin.get('semitones'):
+            params['backing'] = folder/f'music-{s.take}.wav'
+            if origin.get('duet') == 'male':
+                params['partner'] = folder/f'partner-{s.take}.wav'
+        if s.compare!='auto':
+            params.update(compare=s.compare, both=s.both, mix_options=s.model_dump(
+                include={'music_db','vocal_db','reverb','delay_ms'}))
+        before, after, start_time, *other = render_pair(folder/(s.take+'.wav'),s.position,
+                                                        s.beauty,s.beauty_amount,**params)
+        headers = {'X-Before-Bytes': str(len(before)), 'X-Start-Seconds': str(start_time),
+                   'Cache-Control': 'no-store'}
+        if other:
+            headers['X-Pair-Bytes'] = str(len(before)+len(after))
+            headers['X-Other-Before-Bytes'] = str(len(other[0]))
+        return Response(b''.join((before,after,*other)),media_type='application/octet-stream',headers=headers)
     except (ValueError, OSError, RuntimeError) as exc:
         msg = str(exc) if isinstance(exc,ValueError) else '试听处理失败，请检查人声音轨。'
         raise HTTPException(400,msg) from exc
@@ -335,36 +364,6 @@ def audition(s: Audition):
         preview_lock.release()
 
 
-@app.get('/api/soul_preview/{jid}/{filename}')
-def soul_preview(jid:str, filename:str):
-    check_id(jid)
-    result = JOBS/jid/'result.json'
-    path = JOBS/jid/'preview'/filename
-    if filename not in ('vocal.wav','mix.wav') or not result.is_file() or not path.is_file():
-        raise HTTPException(404)
-    status = read(result)
-    if not (status.get('ok') and status.get('preview')):
-        raise HTTPException(404)
-    return FileResponse(path,media_type='audio/wav')
-
-
-def prune_previews():
-    """Discard stale generated clips only. Never touch a song or a recording."""
-    for folder in JOBS.glob('*/preview'):
-        if not re.fullmatch('[0-9a-f]{32}',folder.parent.name):
-            continue
-        try:
-            if folder.resolve()!=folder.absolute() or folder.stat().st_mtime>time.time()-86400:
-                continue
-            if read(folder.parent/'request.json').get('mode')!='soul_preview':
-                continue
-            for name in ('mix.wav','vocal.wav'):
-                (folder/name).unlink(missing_ok=True)
-            folder.rmdir()
-        except (OSError, ValueError):
-            continue
-
-
 def cleanup(proc, work):
     proc.wait()
     shutil.rmtree(work,ignore_errors=True)
@@ -373,17 +372,34 @@ def cleanup(proc, work):
 def start(settings, files):
     global current, child
     s = settings
-    if s.mode=='soul_preview' and (s.engine!='soulx' or s.source=='tracks'):
-        raise HTTPException(400,'请在工作台切换到 SoulX 演绎后试听。')
+    if s.key_mode != 'original' and (s.mode!='cover' or s.octave!=0):
+        raise HTTPException(400,'整曲变调只适用于生成翻唱，不能叠加人声八度。')
+    if s.key_mode != 'manual' and s.semitones:
+        raise HTTPException(400,'请先选择手动变调，再指定半音数。')
+    if s.duet == 'male':
+        if s.mode != 'cover':
+            raise HTTPException(400,'请在制作翻唱时选择「只换男声」。重混会沿用原来的换声范围。')
+        if not duet.ready():
+            raise HTTPException(400,duet.INSTALL)
     if not 0 <= len(files) <= 150:
         raise HTTPException(400,'一次最多导入 150 段录音。')
     if s.guide_steps is not None and len(s.guide_steps) != len(files):
         raise HTTPException(400, '录音分类数量与录音文件数量不一致，请重新选择。')
+    if s.guide_tasks is not None and len(s.guide_tasks) != len(files):
+        raise HTTPException(400, '补录任务数量与录音数量不一致，请重新选择。')
+    guided = any(s.guide_tasks or [])
+    if guided and (s.mode not in ('ingest','train') or not s.profile):
+        raise HTTPException(400, '补录任务只适用于已训练的个人声音库。')
     if s.mode in ('ingest','train'):
         if s.profile:
             info = profile_info(s.profile)
-            if s.mode=='train' and s.base != info['current']:
-                raise HTTPException(409, '当前版本已改变。请刷新后确认要从哪一版继续训练。')
+            if (s.mode=='train' or guided) and s.base != info['current']:
+                raise HTTPException(409, '当前版本已改变，请先确认要使用的音色版本。')
+            if guided:
+                try:
+                    profiles.task_labels(info, s.guide_tasks, len(files))
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
         elif not s.name.strip():
             raise HTTPException(400,'请先给声音库起个名字。')
         if not files and (not s.profile or s.mode=='ingest'):
@@ -405,22 +421,17 @@ def start(settings, files):
         if s.mode == 'mix' and s.project:
             classic_take(PROJECTS/s.project, s.take)
         elif s.mode != 'cover' or s.engine != 'rvc':
-            raise HTTPException(400, '请在经典翻唱或已有经典干声的重新混音中使用录音室精修。')
-    if s.mode in ('cover','soul_preview') and s.engine=='soulx':
-        if not soul_engine.ready():
-            raise HTTPException(400,'本机 SoulX 模型尚未就绪，请检查安装。')
-        manifest = VOICES/s.voice/'info.json'
-        if not s.voice or not manifest.is_file():
-            raise HTTPException(400,'请先选择一个有清唱录音的声音库。')
-        bank = read(manifest)
-        if bank.get('id') != s.voice or not any(
-                clip['seconds']>=6 and (not s.reference or s.reference==clip['id'])
-                for clip in soul_reference.choices(bank)):
-            raise HTTPException(400,'请在当前声音库选择一段已启用、至少 6 秒的清唱。')
-    elif s.mode == 'cover':
+            raise HTTPException(400, '请先生成翻唱，再对「新歌声」进行 AI 修音。')
+    if s.mode == 'cover':
         manifest = VOICES/s.voice/'info.json'
         if not s.voice or not manifest.is_file() or not profiles.model_path(read(manifest)).is_file():
             raise HTTPException(400,'请选择已训练的音色。')
+        if s.key_mode == 'auto':
+            profile = read(manifest)
+            try:
+                keyfit.voice_range(profile,profiles.get_version(profile))
+            except ValueError as exc:
+                raise HTTPException(400,str(exc)) from exc
     if sum(f.size or 0 for f in files) > 2*1024**3:
         raise HTTPException(400,'一次导入请控制在 2 GB 以内。')
     opts = s.model_dump()
@@ -429,7 +440,7 @@ def start(settings, files):
     opts["title"] = (Path(files[0].filename or "录音").stem[:72] if files else "晴窗 · 合成试音")
     with lock:
         if refining_preview:
-            raise HTTPException(409,'本机正在准备精修试听，请稍等。')
+            raise HTTPException(409,'本机正在准备修音试听，请稍等。')
         if child is not None and child.poll() is None:
             raise HTTPException(409,'本机正在处理另一项任务，请稍等。')
         job = JOBS/uid()

@@ -1,28 +1,76 @@
+.tonepanel{gap:12px}
+.tonepanel .voiceChoice{margin:0;padding:11px 14px}
+.tonepanel .voiceChoice select{width:100%;text-overflow:ellipsis}
+.tonepanel .voiceChoice small{overflow-wrap:anywhere}
+#personalBox{display:grid;gap:3px}
+#personalBox .row{justify-content:flex-start;flex-wrap:wrap;gap:3px 12px}
+#personalBox strong{display:flex;align-items:center;gap:5px;margin-right:auto;color:#5843af;font-size:13px;font-weight:600}
+#personalBox .link{min-height:24px}
+#personalNote{overflow-wrap:anywhere}
+#beauty{width:min(78%,330px)}
+.tonepanel .setting input{margin-bottom:0}
+.tonepanel .row>span{font-weight:520;flex-shrink:0}
+.duetChoice,.keyChoice{display:grid;gap:6px}
+.octave .segments,#duet,#keyMode{width:min(76%,264px)}
+.octave button,#duet button,#keyMode button{padding-inline:5px;min-width:0}
+#keyMode button:first-child{flex:.6}
+#keyAdjust{grid-template-columns:4.5em minmax(0,1fr) 6.5em;gap:8px}
+#keyValue{font-variant-numeric:tabular-nums;color:#5843af}
+#keyTip{overflow-wrap:anywhere}
+.keyChoice:has(#keyMode [data-val=auto].sel) #keyTip{color:#5843af}
+.bankShortcuts{flex-wrap:wrap;gap:8px 16px}
+.bankShortcuts h3{margin-right:auto}
+.bankShortcuts button{min-height:28px}
+#auditionMode{margin-top:18px}
+#auditionMode button{min-width:0}
+#auditionPlayer .segments button{min-width:0}
+#hearWet{flex:1.45}
 #refineBox{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;border-top:1px solid var(--stroke);padding-top:12px}
 #refineBox strong{font-weight:550}
 #refineBox .row{min-height:22px;gap:8px}
 #refineBox .link{flex-shrink:0}
 #refine button{min-width:0;padding-inline:2px}
 #refine button:first-child{flex:.65}
-#refine button[data-val=studio]{flex:1.25}
+#refine button[data-val=natural]{flex:1.1}
+#refine button[data-val=strong]{flex:.75}
 #refineToggle[aria-expanded=true] i{transform:rotate(180deg)}
 #refineScope{color:#5843af}
 #refineAdvanced{display:grid;gap:11px;border-radius:12px;padding:14px;background:var(--pale)}
-#refineAdvanced .slider{grid-template-columns:88px minmax(0,1fr) 42px}
+#refineAdvanced .slider{grid-template-columns:7.3em minmax(0,1fr) 42px}
 #refineAdvanced label{display:flex;gap:7px;align-items:center;cursor:pointer}
-#refine_repair{width:16px;height:16px;accent-color:var(--purple);margin:0;cursor:pointer}
+#rangeToneRow{display:flex;align-items:center;flex-wrap:wrap;gap:3px 12px}
+#rangeToneRow label{display:flex;align-items:center;gap:7px;cursor:pointer;min-height:26px}
+#rangeToneRow label:has(:checked){color:#5843af}
+#rangeToneRow label:has(:disabled){color:var(--dim);cursor:default}
+#refine_repair,#rangeTone{width:16px;height:16px;accent-color:var(--purple);margin:0;cursor:pointer}
+#rangeTone:disabled{cursor:default}
+.repairMarks{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:7px}
+.repairMarks button{color:inherit;background:#ffffff15;border:1px solid #ffffff47;border-radius:7px;padding:4px 9px;font-size:12px;line-height:1.45;font-variant-numeric:tabular-nums}
+.repairMarks button:hover,.repairMarks button:focus-visible{background:#ffffff30}
 #refineStats{margin-top:10px;color:#eeeaff;font-size:12.5px;font-variant-numeric:tabular-nums}
 @media(min-width:761px){
   .cols:has(#refineAdvanced:not([hidden])) .mixpanel{align-self:start;gap:26px}
   #trackTabs button{padding-inline:10px}
+  #trackTabs:has(button:nth-child(8)) button{padding-inline:7px}
+}
+@media(max-width:960px){
+  .tonepanel .row{gap:8px}
+  .tonepanel .voiceChoice{padding:10px 12px;gap:10px}
+  .footrow .buttons{flex-shrink:0}
 }
 @media(max-width:760px){
+  .tonepanel{gap:16px}
+  #personalBox .link{min-height:30px}
+  .octave button,#duet button,#keyMode button,#auditionMode button{height:34px}
   #refine button{height:34px}
   #refineBox .link{min-height:28px}
   #refineAdvanced{gap:14px}
 }
 @media(max-width:480px){
+  .bankShortcuts{gap:6px 12px}
+  #auditionPlayer .segments button{font-size:12px}
+  #auditionPlayer #hearWet{flex:1.85}
   #refineAdvanced{padding:12px;font-size:13px}
-  #refineAdvanced .slider{grid-template-columns:80px minmax(0,1fr) 38px}
+  #refineAdvanced .slider{grid-template-columns:7.3em minmax(0,1fr) 38px}
   #refineStats{font-size:12px}
 }

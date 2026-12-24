@@ -7,8 +7,6 @@ import os
 
 BASE = Path(__file__).resolve().parent
 MODELS = {
-    'SoulX-Singer/model-svc.pt':'38e72d9e15be6eef3cc937daaf81421a7b5b546816786530bb9aa346cee5d43c',
-    'SoulX-Singer/whisper-base.safetensors':'07cadb9f25677c8d50df603e66a98fbd842cce45047139baeb16e6219a1e807b',
     'similarity/campplus_cn_common.bin':'3388cf5fd3493c9ac9c69851d8e7a8badcfb4f3dc631020c4961371646d5ada8',
     'rvc/f0D40k.pth':'6b6ab091e70801b28e3f41f335f2fc5f3f35c75b39ae2628d419644ec2b0fa09',
     'rvc/f0G40k.pth':'3b2c44035e782c4b14ddc0bede9e2f4a724d025cd073f736d4f43708453adfcb',
@@ -31,6 +29,9 @@ def check():
     import python_multipart
     print('Python',sys.version.split()[0], '  PyTorch',torch.__version__)
     print('音频',subprocess.check_output([imageio_ffmpeg.get_ffmpeg_exe(),'-version']).splitlines()[0].decode())
+    filters = subprocess.check_output([imageio_ffmpeg.get_ffmpeg_exe(),'-hide_banner','-filters'])
+    if b' rubberband ' not in filters:
+        print('此 FFmpeg 缺少 rubberband 滤镜，整曲变调不可用。仍可使用原调和人声八度。')
     if not torch.cuda.is_available():
         raise RuntimeError('无法使用 NVIDIA 显卡，训练需要可用的 CUDA 驱动。')
     x = torch.eye(256,device='cuda')
@@ -38,25 +39,26 @@ def check():
         raise RuntimeError('显卡计算测试失败。')
     print('显卡', torch.cuda.get_device_name(0))
     for file, expected in MODELS.items():
-        if file.startswith('SoulX-Singer/') and not (BASE/'models/SoulX-Singer').exists():
-            print('跳过未安装的可选模型',file)
-            continue
         with (BASE/'models'/file).open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest() != expected:
                 raise RuntimeError('文件不完整，请从备份恢复 '+file)
         print('校验通过',file)
-    for file in ['studio.py','worker.py','profiles.py','sample_quality.py','similarity.py',
+    import duet
+    if duet.MODEL_PATH.exists():
+        duet.verify()
+        print('校验通过', 'duet/male-female.ckpt')
+    else:
+        print('可选对唱模型未安装。需要「只换男声」时请运行 setup_duet.ps1。')
+    for file in ['duet.py','studio.py','worker.py','profiles.py','personal.py','sample_quality.py','similarity.py',
                  'refinement.py','vocal_pitch.py','vocal_shift.py','vocal_repair.py',
                  'vocal_levels.py','web/refine.js','web/refine.css',
-                 'soul_engine.py','soul_layers.py','soul_whisper.py','soul_reference.py',
-                 'soul_performance.py','web/soul.js','web/soul.css','audition.py','web/beauty.js',
-                 'vendor/SoulX-Singer/soulxsinger/config/soulxsinger.yaml',
-                 'vendor/SoulX-Singer/soulxsinger/models/soulxsinger_svc.py',
+                 'vocal_tone.py','vocal_identity.py','audition.py','keyfit.py','transpose.py','web/beauty.js',
                  'web/index.html','web/app.js','web/style.css','web/voices.js','web/voices.css',
+                 'web/guide.js','web/guide.css','web/focus.js',
                  'vendor/Applio/rvc/lib/algorithm/synthesizers.py','vendor/separation/roformer.py']:
         if not (BASE/file).is_file():
             raise RuntimeError('缺少文件 '+file)
-    print('环境和已选模型文件检查通过。')
+    print('环境和模型文件检查通过。')
 
 
 if __name__=='__main__':

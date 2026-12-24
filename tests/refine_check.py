@@ -23,7 +23,7 @@ def check():
     start = time.monotonic()
     demo = next(v for v in catalog(VOICES) if v.get('demo'))
     origin = dict(voice=demo['id'],engine='rvc',octave=0,blend=.45)
-    settings = dict(preset='studio',tune=35,stability=40,vibrato=90,level=45,breath=30,repair=True)
+    settings = dict(preset='studio',tune=58,stability=62,vibrato=96,level=58,breath=30,tone=48,repair=True)
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         src = ROOT/'demo/vocals.wav'
@@ -32,12 +32,12 @@ def check():
         saved = original.read_bytes()
         report = render(original,src,revised,settings,origin,say)
         print('demo report',report,flush=True)
-        assert report['tuned_seconds']>0
+        assert report['tuned_seconds']>0 and report['checked_seconds']>0
         before, after = sf.read(original)[0], sf.read(revised)[0]
         assert sf.info(revised).samplerate==40000 and before.shape==after.shape
         assert np.isfinite(after).all() and np.max(abs(after))<=.991
         assert .85 < np.linalg.norm(after)/np.linalg.norm(before) < 1.15
-        mix(revised,ROOT/'demo/music.wav',root/'mix.wav',beauty='natural',beauty_output=root/'beauty.wav')
+        mix(revised,ROOT/'demo/music.wav',root/'mix.wav',beauty='natural',focus=settings['level'],beauty_output=root/'beauty.wav')
         assert sf.info(root/'mix.wav').frames==sf.info(ROOT/'demo/music.wav').frames
         (root/'vocals.wav').write_bytes(src.read_bytes())
         raw, wet, pos = render_pair(original,4.235,'off',0,refine=settings,origin=origin)

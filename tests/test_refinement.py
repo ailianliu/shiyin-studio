@@ -10,7 +10,7 @@ import soundfile as sf
 
 from audition import render_pair
 from library import uid, write
-from refinement import _process, _peak_guard, render
+from refinement import _process, _peak_guard, _singing_center, render
 from vocal_repair import original_model
 from vocal_shift import shift_notes
 
@@ -76,6 +76,26 @@ class RefineTest(unittest.TestCase):
         self.assertNotEqual(before,polished)
         read = lambda blob:sf.read(BytesIO(blob))[0]
         np.testing.assert_allclose(read(dry)*.5,read(refined),atol=1.5e-7)
+
+    def test_register_uses_this_versions_singing_samples_only(self):
+        bank, first, latest = uid(), uid(), uid()
+        folder = self.tmp/bank
+        def row(id, note, kind='melody'):
+            pitches = [0.]*128
+            pitches[note] = 20.
+            return dict(id=id, guide_step=kind, pitches=pitches)
+        write(folder/'info.json',dict(id=bank,current=latest,
+              versions=[dict(id=first,sample_ids=['a','talk']),dict(id=latest,sample_ids=['b'])],
+              samples=[row('a',57),row('talk',40,'speech'),row('b',50)]))
+        for key in (first,latest):
+            path = folder/'versions'/key
+            path.mkdir(parents=True)
+            (path/'voice.safetensors').touch()
+        with patch('vocal_repair.VOICES', self.tmp):
+            self.assertAlmostEqual(_singing_center(dict(voice=bank,voice_version=first)),220.)
+            self.assertAlmostEqual(_singing_center(dict(voice=bank,voice_version=latest)),146.83,places=2)
+            self.assertEqual(_singing_center(dict(voice=bank,voice_version=uid())),180.)
+            self.assertEqual(_singing_center({}),180.)
 
     def test_patch_model_is_pinned_or_skipped(self):
         voice, v1, v2 = uid(),uid(),uid()

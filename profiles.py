@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import Literal, get_args
 import hashlib
 import logging
+import re
 import shutil
 import time
 
 from library import ROOT, VOICES, read, write, uid
+import personal
 
 RATE = 40000
 MANIFEST = 2
@@ -18,6 +20,8 @@ MAX_AUDIO = 3600 * RATE
 GuideStep = Literal['speech', 'melody', 'variety', 'free']
 GUIDE_STEPS = get_args(GuideStep)
 SINGING = ('melody', 'variety')
+GUIDE_TASK_PATTERN = (r'^(?:focus1-([0-9a-f]{32})-'
+                      r'(?:friends|deskmate|kiss|heroes|childhood|ocean|sailor|moon|soft|vowels))?$')
 
 
 def new_profile(name):
@@ -44,6 +48,7 @@ def summary(info):
     current = get_version(info)
     return dict(id=info['id'], name=info['name'], updated=info['updated'], demo=False,
                 schema=MANIFEST, current=info['current'], duration=info['duration'],
+                personal=personal.load(VOICES/info['id']/'versions'/current['id']) if current else None,
                 epochs=info['epochs'], count=len(info['samples']),
                 version_count=len(info['versions']), number=current['number'] if current else 0)
 
@@ -70,12 +75,18 @@ def view(info):
     cuts = (info.get('reference') or {}).get('cuts',{})
     for s in samples:
         s.setdefault('guide_step', 'free')
+        s.setdefault('guide_task', '')
         s['trained'] = s['id'] in trained_on
         s['reserved'] = round(cuts.get(s['id'],0)/RATE,3)
         remaining = round(s['usable']-s['reserved'],3)
         s['for_training'] = remaining if remaining >= .75 else 0
     enabled = [s for s in samples if s['enabled']]
+    prefix = 'focus1-'+info['current']+'-'
+    focus = [s for s in info['samples'] if s['enabled'] and s.get('guide_step') in SINGING
+             and s.get('guide_task','').startswith(prefix)]
     return {**summary(info), 'samples':samples, 'versions':versions,
+            'focus_pitch':dict(voiced=round(sum(s['voiced'] for s in focus),2),
+                               upper=round(sum(sum(s['pitches'][55:]) for s in focus),2)),
             'report':info.get('report'), 'last_import':info['last_import'],
             'reference':info.get('reference'), 'enabled':len(enabled),
             'usable':round(sum(s['usable'] for s in enabled),2),
@@ -140,16 +151,37 @@ def guide_labels(steps, count):
     return steps
 
 
-def import_clips(info, inputs, names, work, progress, *, job_id=None, guide_steps=None):
+def task_labels(info, tasks, count):
+    """Check task ownership against the bank loaded for this import."""
+    if tasks is None:
+        return [''] * count
+    if not isinstance(tasks, list) or len(tasks) != count:
+        raise ValueError('补录任务数量与录音数量不一致，请重新选择。')
+    current = get_version(info)
+    for task in tasks:
+        if task == '':
+            continue
+        match = isinstance(task, str) and re.fullmatch(GUIDE_TASK_PATTERN, task)
+        if not match:
+            raise ValueError('补录任务无效，请重新选择。')
+        if not current or match[1] != current['id']:
+            raise ValueError('录音所属的音色版本已改变，请切回原版本再保存。')
+    return tasks
+
+
+def import_clips(info, inputs, names, work, progress, *, job_id=None, guide_steps=None, guide_tasks=None):
     from sample_quality import analyze
     from mixing import normalize, duration
     steps = guide_labels(guide_steps, len(inputs))
+    tasks = task_labels(info, guide_tasks, len(inputs))
     dest = VOICES/info['id']/'samples'
     hashes = {s['digest'] for s in info['samples']}
     seen = set()
     for row in info['samples']:
         seen.update(read(dest/row['id']/'fingerprints.json'))
     pending, skipped = [], []
+    # Keep indices aligned with the original upload, even for identical filenames.
+    sample_ids = [''] * len(inputs)
     for i, path in enumerate(inputs):
         name = names[i] if i < len(names) else path.name
         def update(p, msg):
@@ -163,22 +195,23 @@ def import_clips(info, inputs, names, work, progress, *, job_id=None, guide_step
             with src.open('rb') as f:
                 digest = hashlib.file_digest(f,'sha256').hexdigest()
             if digest in hashes:
-                skipped.append(dict(name=name,reason='整段重复，已跳过'))
+                skipped.append(dict(index=i,name=name,reason='整段重复，已跳过'))
                 continue
             stats = analyze(src, folder/'clean.wav', seen, lambda p,m:update(.05+.95*p,m))
             if not stats['usable'] or not (folder/'clean.wav').exists():
-                skipped.append(dict(name=name,reason=''.join(stats['issues']) or '未发现清晰的独唱'))
+                skipped.append(dict(index=i,name=name,reason=''.join(stats['issues']) or '未发现清晰的独唱'))
                 continue
             length = duration(folder/'clean.wav')
         except ValueError as exc:
-            skipped.append(dict(name=name,reason=str(exc)[:160]))
+            skipped.append(dict(index=i,name=name,reason=str(exc)[:160]))
             continue
         fingerprints = list(stats['fingerprints'])
         seen.update(fingerprints)
         write(folder/'fingerprints.json',fingerprints)
         hashes.add(digest)
+        sample_ids[i] = key
         pending.append(dict(id=key, name=name, created=time.time(), enabled=True, digest=digest,
-                            guide_step=steps[i],
+                            guide_step=steps[i], guide_task=tasks[i],
                             duration=round(float(stats['duration']),3), usable=round(length,3),
                             voiced=round(float(stats['voiced']),3), issues=list(stats['issues']),
                             pitches=[float(x) for x in stats['pitches']]))
@@ -190,7 +223,7 @@ def import_clips(info, inputs, names, work, progress, *, job_id=None, guide_step
         (work/row['id']).replace(dest/row['id'])
     info['samples'].extend(pending)
     info['last_import'] = dict(job_id=job_id, added=len(pending), seconds=round(sum(r['usable'] for r in pending),1),
-                               skipped=skipped, at=time.time())
+                               skipped=skipped, sample_ids=sample_ids, at=time.time())
     save(info,analyze=True)
     return len(pending)
 
@@ -366,6 +399,11 @@ def train_version(info, opts, work, version_id, progress):
     ver = dict(id=version_id, number=seq, created=time.time(), parent=parent['number'] if resume else None,
                duration=round(seconds,2), sample_ids=used, sampled=sampled, score=similarity,
                preview=(staging/'preview.wav').is_file(), **stats)
+    progress(.99,'根据清唱和同段换声校准个人调音')
+    try:
+        personal.calibrate(root,staging,ref_audio,[r for r in rows if r['id'] in used])
+    except Exception:
+        logging.exception('Personal tuning unavailable, keeping the trained model')
     progress(.995,'保存新版本，保留旧版本和全部素材')
     (root/'versions').mkdir(exist_ok=True)
     staging.replace(root/'versions'/version_id)
@@ -382,18 +420,19 @@ def process(opts, inputs, work, job_id, progress):
         info = read(VOICES/opts['profile']/'info.json')
         if info.get('schema') != MANIFEST:
             raise ValueError('旧音色没有训练记录，请新建个人声音库。')
-        if opts['mode']=='train' and opts.get('base', info['current'])!=info['current']:
-            raise ValueError('当前音色版本已切换，请确认起点再开始训练。')
+        if (opts['mode']=='train' or any(opts.get('guide_tasks') or [])) and opts.get('base',info['current'])!=info['current']:
+            raise ValueError('当前音色版本已切换，请确认起点后再试。')
     else:
         info = new_profile(opts['name'])
         info['id'] = job_id
     limit = .15 if opts['mode']=='train' else .99
     if inputs:
         added = import_clips(info, inputs, opts.get('names',[]), work, lambda p,m:progress(limit*p,m),
-                             job_id=job_id, guide_steps=opts.get('guide_steps'))
+                             job_id=job_id, guide_steps=opts.get('guide_steps'), guide_tasks=opts.get('guide_tasks'))
         if not added or opts['mode']=='ingest':
             return dict(profile=info['id'], added=added)
     else:
+        task_labels(info, opts.get('guide_tasks'), 0)
         limit = 0
         added = 0
     ver = train_version(info, opts, work, job_id, lambda p,m:progress(limit+(1-limit)*p,m))
